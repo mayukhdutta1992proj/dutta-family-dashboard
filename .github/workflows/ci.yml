@@ -1,0 +1,64 @@
+# .github/workflows/ci.yml
+# Runs on every push to main and every pull request.
+# Blocks merge if TypeScript errors or build failures are detected.
+# No secrets required — build uses placeholder env values for type-checking.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    name: Type-check and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Provide placeholder env vars so Next.js doesn't crash during build
+      # These are NOT real secrets — just enough to satisfy type-checks
+      - name: Create placeholder .env
+        run: |
+          cat > .env.local << 'EOF'
+          NEXT_PUBLIC_ADMIN_USERNAME=Admin
+          NEXT_PUBLIC_ADMIN_PASSWORD=placeholder
+          NEXT_PUBLIC_FIREBASE_API_KEY=placeholder
+          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=placeholder.firebaseapp.com
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID=placeholder
+          NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=placeholder.appspot.com
+          NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=000000000000
+          NEXT_PUBLIC_FIREBASE_APP_ID=1:000000000000:web:placeholder
+          GOOGLE_SERVICE_ACCOUNT_EMAIL=placeholder@placeholder.iam.gserviceaccount.com
+          GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\nplaceholder\n-----END RSA PRIVATE KEY-----"
+          GOOGLE_DRIVE_FOLDER_NAME=DuttaFamilyDashboard
+          NEXT_PUBLIC_GOOGLE_MAPS_API_KEY=placeholder
+          EOF
+
+      - name: TypeScript type-check
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload build artifact (for inspection if needed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-output
+          path: .next/
+          retention-days: 3

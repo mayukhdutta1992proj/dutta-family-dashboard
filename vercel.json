@@ -1,0 +1,12 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/check-expiring-docs",
+      "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/cron/check-appointments",
+      "schedule": "30 2 * * *"
+    }
+  ]
+}

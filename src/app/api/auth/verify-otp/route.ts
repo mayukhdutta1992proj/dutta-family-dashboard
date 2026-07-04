@@ -1,0 +1,107 @@
+// src/app/api/auth/verify-otp/route.ts
+// ─────────────────────────────────────────────────────────────────────────────
+// Verifies a submitted OTP code against Firestore. On success, sets the
+// session cookies directly (same cookies the middleware checks) so the
+// client can hard-redirect straight to /controller.
+//
+// Lockout: 3 wrong attempts → 60s lockout (enforced server-side, not just
+// client-side, so it can't be bypassed by clearing localStorage).
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { NextRequest, NextResponse } from 'next/server';
+import { getAdminDb } from '@/lib/firebaseAdmin';
+
+const SESSION_COOKIE = 'dutta_session';
+const ADMIN_COOKIE   = 'dutta_admin_session';
+const MAX_AGE        = 60 * 60 * 24 * 7; // 7 days
+const MAX_ATTEMPTS   = 3;
+const LOCKOUT_MS     = 60 * 1000;
+
+export async function POST(request: NextRequest) {
+  try {
+    const { email, code } = await request.json();
+    const normalisedEmail = (email || '').trim().toLowerCase();
+    const submittedCode   = (code || '').trim();
+
+    if (!normalisedEmail || !submittedCode) {
+      return NextResponse.json({ error: 'Email and code are required.' }, { status: 400 });
+    }
+
+    const db = getAdminDb();
+    const otpRef = db.collection('otp_codes').doc(normalisedEmail);
+    const snap = await otpRef.get();
+
+    if (!snap.exists) {
+      return NextResponse.json({ error: 'No code found. Please request a new one.' }, { status: 400 });
+    }
+
+    const data = snap.data()!;
+
+    // Check lockout
+    if (data.lockedUntil && data.lockedUntil > Date.now()) {
+      const waitSec = Math.ceil((data.lockedUntil - Date.now()) / 1000);
+      return NextResponse.json(
+        { error: `Too many attempts. Try again in ${waitSec}s.`, lockedUntil: data.lockedUntil },
+        { status: 429 }
+      );
+    }
+
+    // Check expiry
+    if (Date.now() > data.expiresAt) {
+      await otpRef.delete();
+      return NextResponse.json({ error: 'Code expired. Please request a new one.' }, { status: 400 });
+    }
+
+    // Check code
+    if (data.code !== submittedCode) {
+      const attempts = (data.attempts || 0) + 1;
+
+      if (attempts >= MAX_ATTEMPTS) {
+        const lockedUntil = Date.now() + LOCKOUT_MS;
+        await otpRef.update({ attempts, lockedUntil });
+        return NextResponse.json(
+          { error: `Too many attempts. Try again in 60s.`, lockedUntil },
+          { status: 429 }
+        );
+      }
+
+      await otpRef.update({ attempts });
+      return NextResponse.json(
+        { error: `Incorrect code. ${MAX_ATTEMPTS - attempts} attempt(s) remaining.` },
+        { status: 400 }
+      );
+    }
+
+    // ✅ Code correct — look up user, set cookies, clean up
+    const memberSnap = await db.collection('authorised_users').doc(normalisedEmail).get();
+    if (!memberSnap.exists) {
+      return NextResponse.json({ error: 'This email is not authorised.' }, { status: 403 });
+    }
+    const user = memberSnap.data() as { name: string; role: 'admin' | 'general'; email: string };
+
+    await otpRef.delete();
+
+    const res = NextResponse.json({
+      ok: true,
+      user: { name: user.name, role: user.role, email: user.email },
+    });
+
+    const cookieOpts = {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax' as const,
+      path: '/',
+      maxAge: MAX_AGE,
+    };
+
+    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name }), cookieOpts);
+    if (user.role === 'admin') {
+      res.cookies.set(ADMIN_COOKIE, 'true', cookieOpts);
+    }
+
+    return res;
+  } catch (err: any) {
+    console.error('[verify-otp Error]', err);
+    return NextResponse.json({ error: 'Something went wrong. Please try again.' }, { status: 500 });
+  }
+}

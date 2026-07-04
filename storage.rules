@@ -1,0 +1,46 @@
+// storage.rules
+// Deploy: firebase deploy --only storage
+// Spark plan — 5 GB free, 1 GB/day download, no credit card needed
+
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Only these 4 emails can access any file
+    function isAuthorisedUser() {
+      return request.auth != null && request.auth.token.email in [
+        'mayukhdutta1992@gmail.com',
+        'pronabduttad@gmail.com',
+        'jharna.dutta1964@gmail.com',
+        'labonimayukhdutta2022@gmail.com'
+      ];
+    }
+
+    function isAdmin() {
+      return request.auth != null &&
+        request.auth.token.email == 'mayukhdutta1992@gmail.com';
+    }
+
+    match /family-docs/{category}/{fileName} {
+      // All authorised members can read (view/download)
+      allow read: if isAuthorisedUser();
+
+      // All authorised members can upload
+      allow create: if isAuthorisedUser()
+                    && request.resource.size < 10 * 1024 * 1024    // 10 MB max
+                    && request.resource.contentType.matches(
+                         'application/pdf|image/.*|application/vnd.openxmlformats.*');
+
+      // Only admin can delete
+      allow delete: if isAdmin();
+
+      // No overwrites (create only — prevents tampering)
+      allow update: if false;
+    }
+
+    // Block all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
