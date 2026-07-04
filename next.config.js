@@ -9,6 +9,14 @@ const nextConfig = {
       'lh3.googleusercontent.com',
     ]
   },
+  webpack: (config) => {
+    // pdfjs-dist (used client-side for PDF expiry-date scanning) optionally
+    // references the 'canvas' package for Node-side rendering, which we
+    // never use — we only extract text in the browser. Without this,
+    // webpack tries to bundle 'canvas' (a native addon) and fails.
+    config.resolve.alias.canvas = false;
+    return config;
+  },
   async headers() {
     return [
       {
