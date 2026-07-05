@@ -32,17 +32,19 @@ const AuthContext = createContext<AuthContextType>({
 
 // Keeps the httpOnly session cookie (checked by middleware) in sync with
 // the sessionStorage mirror (checked by client components for instant UI).
-async function syncSessionCookie(action: 'login' | 'logout', role?: string, name?: string) {
+async function syncSessionCookie(action: 'logout') {
   try {
     await fetch('/api/auth/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, role, name }),
+      body: JSON.stringify({ action }),
     });
   } catch {
     console.warn('Session cookie sync failed');
   }
 }
+
+const WHOAMI_CHECK_INTERVAL_MS = 60 * 1000; // check every 60 seconds while the app is open
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
@@ -62,6 +64,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(false);
   }, []);
 
+  // Periodically confirms the session is still valid server-side — this is
+  // what makes a per-member session duration expiring (or an admin
+  // shortening it, or removing the member entirely) result in a clean
+  // redirect back to the login screen, rather than the dashboard silently
+  // staying open while every action underneath it starts failing.
+  useEffect(() => {
+    if (!user) return;
+
+    let cancelled = false;
+
+    const checkSession = async () => {
+      try {
+        const res = await fetch('/api/auth/whoami');
+        if (cancelled) return;
+        if (!res.ok) {
+          sessionStorage.removeItem('adminSession');
+          window.location.href = '/?reason=expired';
+        }
+      } catch {
+        // A network hiccup shouldn't log anyone out — only an explicit
+        // "not valid" response from the server does that.
+      }
+    };
+
+    checkSession(); // catches an already-expired session as soon as the app loads
+    const interval = setInterval(checkSession, WHOAMI_CHECK_INTERVAL_MS);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, [user]);
+
   const signOut = async () => {
     sessionStorage.removeItem('adminSession');
     await syncSessionCookie('logout');
@@ -71,7 +102,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const setAdminSession = async (session: SessionUser) => {
     sessionStorage.setItem('adminSession', JSON.stringify(session));
     setUser(session);
-    await syncSessionCookie('login', session.role, session.name);
+    // No cookie sync needed here — verify-otp / admin-login already set the
+    // definitive, complete cookie in their own server response moments ago.
+    // Re-syncing it here was redundant AND risky: any field added to the
+    // cookie later (email, loginAt, etc.) had to be manually threaded
+    // through this parallel path too, or it would silently get dropped.
   };
 
   return (

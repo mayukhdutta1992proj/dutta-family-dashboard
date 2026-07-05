@@ -12,7 +12,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 const SESSION_COOKIE = 'dutta_session';
 const ADMIN_COOKIE   = 'dutta_admin_session';
-const MAX_AGE        = 60 * 60 * 24 * 7; // 7 days
+const MAX_AGE        = 60 * 60 * 24; // 24 hours
 
 export async function POST(request: NextRequest) {
   try {

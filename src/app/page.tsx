@@ -13,6 +13,23 @@ const OTP_LOCK_KEY = 'otp_lock_until';
 
 export default function LoginPage() {
   const router = useRouter();
+
+  // Shows a friendly message when redirected here because a session
+  // expired or was revoked mid-use, rather than leaving the person
+  // wondering why they're suddenly looking at the login screen again.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const reason = params.get('reason');
+    if (reason === 'expired') {
+      toast('Your session has ended. Please log in again.', { icon: '⏱️' });
+    } else if (reason === 'unauthenticated') {
+      toast('Please log in to continue.', { icon: '🔒' });
+    }
+    if (reason) {
+      // Clean the URL so refreshing the page doesn't re-show the toast
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
   const { user, loading, setAdminSession, signOut } = useAuth();
   const [tab, setTab] = useState<LoginTab>('otp');
   const [switchingAccount, setSwitchingAccount] = useState(false);

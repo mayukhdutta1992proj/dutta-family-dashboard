@@ -8,7 +8,7 @@ import { getAdminDb } from '@/lib/firebaseAdmin';
 import { isAuthenticatedRequest } from '@/lib/authGuard';
 
 export async function GET(request: NextRequest) {
-  if (!isAuthenticatedRequest(request)) {
+  if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!isAuthenticatedRequest(request)) {
+  if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {

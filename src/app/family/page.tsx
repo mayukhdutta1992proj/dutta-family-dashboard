@@ -19,7 +19,6 @@ import {
   MAX_FILE_BYTES,
   ALLOWED_MIME_TYPES,
 } from '@/lib/storageService';
-import { FAMILY_MEMBERS } from '@/lib/users';
 import { getCategoryBadgeClass, CATEGORY_COLOR_KEYS } from '@/lib/categoryColors';
 import { guessExpiryDateFromPdf } from '@/lib/pdfDateExtractor';
 import toast from 'react-hot-toast';
@@ -117,7 +116,7 @@ function DocCard({
           👁 View
         </a>
         <a
-          href={`/api/drive/download?fileId=${doc.storagePath}&filename=${encodeURIComponent(doc.fileName)}`}
+          href={`/api/drive/download?fileId=${doc.storagePath}&filename=${encodeURIComponent(doc.fileName)}&driveAccountId=${doc.driveAccountId || 'default'}`}
           className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-50 text-navy-700 border border-navy-200 hover:bg-navy-100 transition-colors"
         >
           ⬇ Download
@@ -155,11 +154,18 @@ export default function FamilyPage() {
   const [filterRelated, setFilterRelated]   = useState('All');
   const [searchQuery, setSearchQuery]       = useState('');
   const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [showDriveManager, setShowDriveManager] = useState(false);
+  const [driveAccounts, setDriveAccounts] = useState<Array<{ id: string; label: string; accountEmail: string; usedBytes: number; limitBytes: number; ok: boolean }>>([]);
+  const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+  const [forcedAccountId, setForcedAccountId] = useState<string | null>(null);
+  const [savingOverride, setSavingOverride] = useState(false);
+  const [loadingDriveAccounts, setLoadingDriveAccounts] = useState(false);
   const [newCatName, setNewCatName]       = useState('');
   const [newCatIcon, setNewCatIcon]       = useState('📄');
   const [newCatColor, setNewCatColor]     = useState('gray');
   const [addingCat, setAddingCat]         = useState(false);
   const [removingCatId, setRemovingCatId] = useState<string | null>(null);
+  const [memberNames, setMemberNames]     = useState<string[]>([]);
 
   const loadCategories = async () => {
     try {
@@ -176,7 +182,94 @@ export default function FamilyPage() {
     }
   };
 
-  useEffect(() => { loadCategories(); }, []);
+  const loadMemberNames = async () => {
+    try {
+      const res = await fetch('/api/members/names');
+      const data = await res.json();
+      if (res.ok) setMemberNames(data.names || []);
+    } catch {
+      toast.error('Failed to load family members.');
+    }
+  };
+
+  useEffect(() => { loadCategories(); loadMemberNames(); }, []);
+
+  const loadDriveAccounts = async () => {
+    setLoadingDriveAccounts(true);
+    try {
+      const res = await fetch('/api/admin/drive-accounts');
+      const data = await res.json();
+      if (res.ok) {
+        setDriveAccounts(data.accounts || []);
+        setForcedAccountId(data.forcedAccountId || null);
+      }
+    } catch {
+      toast.error('Failed to load Drive account storage info.');
+    } finally {
+      setLoadingDriveAccounts(false);
+    }
+  };
+
+  const handleSetOverride = async (accountId: string | null) => {
+    setSavingOverride(true);
+    try {
+      const res = await fetch('/api/admin/drive-accounts', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to update.');
+        return;
+      }
+      setForcedAccountId(accountId);
+      toast.success(accountId ? 'Next uploads will be forced to this drive.' : 'Back to automatic drive selection.');
+    } catch {
+      toast.error('Failed to update. Please try again.');
+    } finally {
+      setSavingOverride(false);
+    }
+  };
+
+  const handleDisconnectDrive = async (acc: { id: string; label: string }) => {
+    if (!confirm(`Disconnect ${acc.label}? This only works if it has no documents stored in it.`)) return;
+    setDisconnectingId(acc.id);
+    try {
+      const res = await fetch('/api/admin/drive-accounts', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId: acc.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Failed to disconnect.');
+        return;
+      }
+      toast.success(`${acc.label} disconnected.`);
+      loadDriveAccounts();
+    } catch {
+      toast.error('Failed to disconnect. Please try again.');
+    } finally {
+      setDisconnectingId(null);
+    }
+  };
+
+  // Shows a toast after returning from the "Connect New Drive Account"
+  // OAuth flow (Google redirects back here with these query params).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get('driveConnect');
+    if (status === 'connected') {
+      const msg = params.get('driveConnectMsg');
+      toast.success(`Connected new Drive account${msg ? `: ${msg}` : ''}!`);
+      setShowDriveManager(true);
+      loadDriveAccounts();
+    } else if (status === 'error') {
+      toast.error(params.get('driveConnectMsg') || 'Failed to connect Drive account.');
+    }
+    if (status) window.history.replaceState({}, '', '/family');
+  }, []);
 
   const handleAddCategory = async () => {
     if (!newCatName.trim()) { toast.error('Please enter a category name.'); return; }
@@ -286,8 +379,9 @@ export default function FamilyPage() {
     setUploadProgress(0);
 
     try {
-      // Upload to Google Drive via server-side API route
-      const { viewURL, downloadURL, storagePath } = await uploadFamilyDoc(
+      // Upload to Google Drive via server-side API route (automatically
+      // picks whichever connected account has room — invisible to the user)
+      const { viewURL, downloadURL, storagePath, driveAccountId } = await uploadFamilyDoc(
         selectedFile!,
         category,
         (pct) => setUploadProgress(pct)
@@ -304,6 +398,7 @@ export default function FamilyPage() {
         viewURL,
         downloadURL,
         storagePath,
+        driveAccountId,
         fileName: selectedFile!.name,
         mimeType: selectedFile!.type,
         size: String(selectedFile!.size),
@@ -329,7 +424,7 @@ export default function FamilyPage() {
     if (!confirm(`Delete "${doc.docName}"? This cannot be undone.`)) return;
     try {
       // Delete from Storage first, then Firestore metadata
-      if (doc.storagePath) await deleteFamilyDoc(doc.storagePath);
+      if (doc.storagePath) await deleteFamilyDoc(doc.storagePath, doc.driveAccountId);
       await deleteDocMetadata(doc.id!);
       toast.success(`"${doc.docName}" deleted.`);
     } catch (err: any) {
@@ -352,7 +447,7 @@ export default function FamilyPage() {
         <div>
           <h1 className="font-display text-3xl font-bold text-navy-700">Family</h1>
           <p className="text-gray-500 font-body text-xs mt-1">
-            📦 Google Drive (15 GB free) · ⚡ Firestore real-time sync
+            📦 Google Drive · ⚡ Firestore real-time sync
           </p>
         </div>
 
@@ -381,7 +476,8 @@ export default function FamilyPage() {
               <label className="block text-xs font-medium text-gray-700 mb-1 font-body">Related To</label>
               <select value={relatedTo} onChange={(e) => setRelatedTo(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl border border-gray-200 focus:border-navy-500 outline-none text-sm font-body">
-                {FAMILY_MEMBERS.map(m => <option key={m} value={m}>{m}</option>)}
+                {memberNames.map(m => <option key={m} value={m}>{m}</option>)}
+                <option value="All">All</option>
               </select>
             </div>
             <div>
@@ -487,7 +583,8 @@ export default function FamilyPage() {
             </select>
             <select value={filterRelated} onChange={(e) => setFilterRelated(e.target.value)}
               className="px-3 py-2 rounded-xl border border-gray-200 text-sm font-body outline-none">
-              {FAMILY_MEMBERS.map(m => <option key={m} value={m}>{m === 'All' ? 'All Members' : m}</option>)}
+              {memberNames.map(m => <option key={m} value={m}>{m}</option>)}
+              <option value="All">All Members</option>
             </select>
             {user?.role === 'admin' && (
               <button
@@ -495,6 +592,14 @@ export default function FamilyPage() {
                 className="px-3 py-2 rounded-xl border border-gray-200 text-sm font-body text-navy-700 hover:bg-gray-50 transition-colors"
               >
                 ⚙️ Categories
+              </button>
+            )}
+            {user?.role === 'admin' && (
+              <button
+                onClick={() => { setShowDriveManager(v => !v); if (!showDriveManager) loadDriveAccounts(); }}
+                className="px-3 py-2 rounded-xl border border-gray-200 text-sm font-body text-navy-700 hover:bg-gray-50 transition-colors"
+              >
+                🗄️ Storage
               </button>
             )}
           </div>
@@ -545,6 +650,100 @@ export default function FamilyPage() {
                 {addingCat ? 'Adding…' : '+ Add Category'}
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Drive Storage panel — visible to any admin, but only System Admin
+            can connect a new account */}
+        {user?.role === 'admin' && showDriveManager && (
+          <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-5 space-y-4 fade-in">
+            <h3 className="font-display font-bold text-navy-700 text-sm">🗄️ Google Drive Storage</h3>
+            <p className="text-xs text-gray-400 font-body">
+              New uploads automatically go to whichever connected account has room — family members never see or choose an account.
+            </p>
+
+            {loadingDriveAccounts ? (
+              <p className="text-xs text-gray-400 font-body">Checking storage…</p>
+            ) : (
+              <div className="space-y-3">
+                {driveAccounts.map((acc) => {
+                  const pct = acc.limitBytes > 0 ? Math.min(100, (acc.usedBytes / acc.limitBytes) * 100) : 0;
+                  // Shows MB for small amounts (a few GB free tier makes "0.0 GB"
+                  // meaningless for a family that's barely started uploading) and
+                  // GB once usage is large enough for that to be the useful unit.
+                  const formatSize = (bytes: number) => {
+                    const gbVal = bytes / (1024 ** 3);
+                    if (gbVal < 0.1) return `${(bytes / (1024 ** 2)).toFixed(1)} MB`;
+                    return `${gbVal.toFixed(1)} GB`;
+                  };
+                  const canDisconnect = user?.name === 'Admin' && acc.id !== 'default';
+                  return (
+                    <div key={acc.id} className="bg-gray-50 rounded-xl px-3 py-2.5">
+                      <div className="flex items-center justify-between mb-0.5">
+                        <span className="text-xs font-semibold font-body text-navy-700 truncate">{acc.label}</span>
+                        <span className="text-xs text-gray-400 font-body shrink-0">
+                          {acc.ok ? `${formatSize(acc.usedBytes)} / ${formatSize(acc.limitBytes)}` : 'Unavailable'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-400 font-body mb-1.5 truncate">{acc.accountEmail}</p>
+                      <div className="h-1.5 bg-gray-200 rounded-full overflow-hidden mb-1.5">
+                        <div
+                          className={`h-full rounded-full transition-all ${pct > 90 ? 'bg-red-500' : pct > 70 ? 'bg-amber-400' : 'bg-emerald-500'}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      {canDisconnect && (
+                        <button
+                          onClick={() => handleDisconnectDrive(acc)}
+                          disabled={disconnectingId === acc.id}
+                          className="text-[11px] text-red-400 hover:text-red-600 font-body disabled:opacity-40"
+                        >
+                          {disconnectingId === acc.id ? 'Disconnecting…' : 'Disconnect'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {user?.name === 'Admin' && driveAccounts.length > 1 && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
+                <p className="text-xs font-semibold font-body text-amber-700 mb-1">🧪 Testing: force next upload to a specific drive</p>
+                <p className="text-[11px] text-amber-600 font-body mb-2">
+                  Bypasses automatic storage-based selection — useful to verify a drive works without waiting for it to actually fill up.
+                </p>
+                <select
+                  value={forcedAccountId || ''}
+                  onChange={(e) => handleSetOverride(e.target.value || null)}
+                  disabled={savingOverride}
+                  className="w-full px-3 py-2 rounded-lg border border-amber-200 text-xs font-body outline-none focus:border-amber-400 bg-white"
+                >
+                  <option value="">Auto (recommended)</option>
+                  {driveAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>{acc.label}</option>
+                  ))}
+                </select>
+                {forcedAccountId && (
+                  <p className="text-[11px] text-amber-700 font-body mt-1.5 font-semibold">
+                    ⚠️ Currently forcing uploads to {driveAccounts.find(a => a.id === forcedAccountId)?.label || forcedAccountId}. Remember to set back to Auto when done testing.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {user?.name === 'Admin' ? (
+              <a
+                href="/api/drive/oauth-start"
+                className="inline-block px-5 py-2.5 bg-navy-700 text-white rounded-xl font-semibold font-body text-sm hover:bg-navy-900 transition-all"
+              >
+                + Connect New Drive Account
+              </a>
+            ) : (
+              <p className="text-xs text-gray-400 font-body italic">
+                Only the System Admin account can connect a new Drive account.
+              </p>
+            )}
           </div>
         )}
 

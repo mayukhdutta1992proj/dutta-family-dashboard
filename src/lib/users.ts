@@ -19,10 +19,9 @@ export const ADMIN_ACCOUNT = {
   role: 'admin' as UserRole,
 };
 
-// Family member names for dropdowns (Family docs "related to" filter).
-// This is a display convenience list, not a security boundary — update it
-// if you add/remove members so the dropdown stays in sync.
-export const FAMILY_MEMBERS = ['Mayukh', 'Pronab', 'Jharna', 'Laboni', 'All'];
+// Family member names for dropdowns are now fetched live from Firestore
+// via /api/members/names, so adding/removing a member (Members page)
+// immediately reflects everywhere — no hardcoded list to keep in sync.
 
 // Document categories live in Firestore (collection: doc_categories) —
 // managed live from the Family page (Admin only). See:

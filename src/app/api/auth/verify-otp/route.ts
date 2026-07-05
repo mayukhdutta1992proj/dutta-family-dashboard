@@ -13,7 +13,7 @@ import { getAdminDb } from '@/lib/firebaseAdmin';
 
 const SESSION_COOKIE = 'dutta_session';
 const ADMIN_COOKIE   = 'dutta_admin_session';
-const MAX_AGE        = 60 * 60 * 24 * 7; // 7 days
+const MAX_AGE        = 60 * 60 * 24 * 30; // 30-day ceiling — actual per-member expiry is enforced server-side (see authGuard.ts), this is just how long the browser keeps the cookie around at most
 const MAX_ATTEMPTS   = 3;
 const LOCKOUT_MS     = 60 * 1000;
 
@@ -94,7 +94,7 @@ export async function POST(request: NextRequest) {
       maxAge: MAX_AGE,
     };
 
-    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name }), cookieOpts);
+    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name, email: user.email, loginAt: Date.now() }), cookieOpts);
     if (user.role === 'admin') {
       res.cookies.set(ADMIN_COOKIE, 'true', cookieOpts);
     }

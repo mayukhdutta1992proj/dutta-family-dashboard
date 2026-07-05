@@ -71,7 +71,7 @@ async function notifyFamilyOfUpload(params: {
 }
 
 export async function GET(request: NextRequest) {
-  if (!isAuthenticatedRequest(request)) {
+  if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
@@ -93,12 +93,12 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!isAuthenticatedRequest(request)) {
+  if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
     const body = await request.json();
-    const { docName, category, relatedTo, expiryDate, appointmentDateTime, viewURL, downloadURL, storagePath, fileName, mimeType, size } = body;
+    const { docName, category, relatedTo, expiryDate, appointmentDateTime, viewURL, downloadURL, storagePath, fileName, mimeType, size, driveAccountId } = body;
 
     if (!docName || !category || !downloadURL || !storagePath || !fileName) {
       return NextResponse.json({ error: 'Missing required document fields.' }, { status: 400 });
@@ -107,7 +107,7 @@ export async function POST(request: NextRequest) {
     // Authoritative uploader identity — read from the session cookie for
     // THIS request, never trusted from the client body. Prevents mismatches
     // if browser-side JS state is stale (e.g. an old session in another tab).
-    const sessionUser = getSessionUser(request);
+    const sessionUser = await getSessionUser(request);
     const uploaderName = sessionUser?.name || 'Unknown';
     const isAdminUpload = sessionUser?.role === 'admin' && uploaderName === 'Admin';
 
@@ -117,6 +117,10 @@ export async function POST(request: NextRequest) {
       uploadedBy: uploaderName,
       expiryDate: expiryDate || null,
       appointmentDateTime: appointmentDateTime || null,
+      // Which connected Google Drive account this file physically lives in
+      // — 'default' for the original account. Needed so Download/Delete
+      // use the correct credentials; entirely invisible to family members.
+      driveAccountId: driveAccountId || 'default',
       // Tracks which expiry-reminder emails have already gone out for this
       // doc, so the daily cron never sends the same notice twice.
       notified30: false, notified15: false, notified5: false,
@@ -161,7 +165,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  if (!isAdminRequest(request)) {
+  if (!(await isAdminRequest(request))) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {

@@ -166,6 +166,7 @@ export interface DocMetadata {
   viewURL:      string;
   downloadURL:  string;
   storagePath:  string;
+  driveAccountId?: string; // which connected Google Drive account this file lives in ('default' if unset)
   fileName:     string;
   mimeType:     string;
   size?:        string;

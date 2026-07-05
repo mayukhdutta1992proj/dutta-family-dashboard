@@ -4,21 +4,28 @@
 // so Admin/Mayukh can add or remove members without touching code or redeploying.
 //
 // Collection: authorised_users/{emailLowercased}
-//   { name, email, role, addedAt, addedBy }
+//   { name, email, role, addedAt, addedBy, sessionDurationHours }
 //
-// All endpoints require an admin session cookie (checked server-side —
-// middleware does not run on /api/* routes).
+// sessionDurationHours controls how long that member stays logged in before
+// needing to re-authenticate (default 24h if unset). Only the hardcoded
+// System Admin login can set or change it — see PATCH below and
+// isSystemAdminRequest in authGuard.ts.
+//
+// GET/POST/DELETE require any admin session (isAdminRequest — Mayukh's OTP
+// admin account included). PATCH (session duration) requires the stricter
+// isSystemAdminRequest.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { isAdminRequest } from '@/lib/authGuard';
+import { isAdminRequest, isSystemAdminRequest } from '@/lib/authGuard';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DEFAULT_SESSION_HOURS = 24;
 
 // GET — list all members
 export async function GET(request: NextRequest) {
-  if (!isAdminRequest(request)) {
+  if (!(await isAdminRequest(request))) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {
@@ -29,6 +36,7 @@ export async function GET(request: NextRequest) {
       return {
         id: doc.id,
         ...data,
+        sessionDurationHours: typeof data.sessionDurationHours === 'number' ? data.sessionDurationHours : DEFAULT_SESSION_HOURS,
         addedAt: data.addedAt?.toDate?.().toISOString() || null,
       };
     });
@@ -41,11 +49,11 @@ export async function GET(request: NextRequest) {
 
 // POST — add a new member
 export async function POST(request: NextRequest) {
-  if (!isAdminRequest(request)) {
+  if (!(await isAdminRequest(request))) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {
-    const { name, email, role, addedBy } = await request.json();
+    const { name, email, role, addedBy, sessionDurationHours } = await request.json();
     const normalisedEmail = (email || '').trim().toLowerCase();
     const trimmedName = (name || '').trim();
 
@@ -66,12 +74,20 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'This email is already a member.' }, { status: 409 });
     }
 
+    // A custom initial session duration can only be set by the System
+    // Admin — anyone else adding a member gets the default, regardless of
+    // what they pass in the request body.
+    const isSystemAdmin = await isSystemAdminRequest(request);
+    const validDuration = typeof sessionDurationHours === 'number' && sessionDurationHours > 0;
+    const finalDuration = isSystemAdmin && validDuration ? sessionDurationHours : DEFAULT_SESSION_HOURS;
+
     await ref.set({
       name: trimmedName,
       email: normalisedEmail,
       role,
       addedAt: new Date(),
       addedBy: addedBy || 'Admin',
+      sessionDurationHours: finalDuration,
     });
 
     return NextResponse.json({ ok: true });
@@ -81,9 +97,47 @@ export async function POST(request: NextRequest) {
   }
 }
 
+// PATCH — update a member's session duration (System Admin only)
+export async function PATCH(request: NextRequest) {
+  if (!(await isSystemAdminRequest(request))) {
+    return NextResponse.json(
+      { error: 'Only the system Admin account can change session durations.' },
+      { status: 403 }
+    );
+  }
+  try {
+    const { email, sessionDurationHours } = await request.json();
+    const normalisedEmail = (email || '').trim().toLowerCase();
+
+    if (!normalisedEmail) {
+      return NextResponse.json({ error: 'Email is required.' }, { status: 400 });
+    }
+    if (typeof sessionDurationHours !== 'number' || sessionDurationHours <= 0) {
+      return NextResponse.json({ error: 'Please provide a valid session duration in hours.' }, { status: 400 });
+    }
+
+    const db = getAdminDb();
+    const ref = db.collection('authorised_users').doc(normalisedEmail);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      return NextResponse.json({ error: 'Member not found.' }, { status: 404 });
+    }
+
+    await ref.update({ sessionDurationHours });
+
+    // Takes effect on the member's next request within a few minutes (the
+    // same short revocation cache used for removals) — not instantly to
+    // the millisecond, but no waiting for their session to naturally expire.
+    return NextResponse.json({ ok: true });
+  } catch (err: any) {
+    console.error('[members PATCH Error]', err);
+    return NextResponse.json({ error: 'Failed to update session duration.' }, { status: 500 });
+  }
+}
+
 // DELETE — remove a member
 export async function DELETE(request: NextRequest) {
-  if (!isAdminRequest(request)) {
+  if (!(await isAdminRequest(request))) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {

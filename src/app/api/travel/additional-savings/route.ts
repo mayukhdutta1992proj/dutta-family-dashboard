@@ -16,7 +16,7 @@ function currentYearDocId() {
 }
 
 export async function GET(request: NextRequest) {
-  if (!isAuthenticatedRequest(request)) {
+  if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!isAuthenticatedRequest(request)) {
+  if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Please enter a valid positive amount.' }, { status: 400 });
     }
 
-    const sessionUser = getSessionUser(request);
+    const sessionUser = await getSessionUser(request);
     const updatedBy = sessionUser?.name || 'Unknown';
 
     const db = getAdminDb();

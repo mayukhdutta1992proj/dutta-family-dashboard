@@ -7,24 +7,25 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getDriveAccessToken } from '@/lib/googleDrive';
+import { getDriveAccessToken, DEFAULT_ACCOUNT_ID } from '@/lib/googleDrive';
 import { isAuthenticatedRequest } from '@/lib/authGuard';
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 
 export async function GET(request: NextRequest) {
-  if (!isAuthenticatedRequest(request)) {
+  if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
-    const fileId   = request.nextUrl.searchParams.get('fileId');
-    const filename = request.nextUrl.searchParams.get('filename') || 'download';
+    const fileId         = request.nextUrl.searchParams.get('fileId');
+    const filename       = request.nextUrl.searchParams.get('filename') || 'download';
+    const driveAccountId = request.nextUrl.searchParams.get('driveAccountId') || DEFAULT_ACCOUNT_ID;
 
     if (!fileId) {
       return NextResponse.json({ error: 'fileId is required.' }, { status: 400 });
     }
 
-    const accessToken = await getDriveAccessToken();
+    const accessToken = await getDriveAccessToken(driveAccountId);
 
     const fileRes = await fetch(`${DRIVE_FILES_URL}/${fileId}?alt=media`, {
       headers: { Authorization: `Bearer ${accessToken}` },

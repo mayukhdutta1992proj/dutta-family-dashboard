@@ -11,19 +11,14 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { getSessionUser } from '@/lib/authGuard';
+import { isSystemAdminRequest } from '@/lib/authGuard';
 
 function currentYearDocId() {
   return String(new Date().getFullYear());
 }
 
-function isSystemAdmin(request: NextRequest): boolean {
-  const sessionUser = getSessionUser(request);
-  return sessionUser?.role === 'admin' && sessionUser?.name === 'Admin';
-}
-
 export async function POST(request: NextRequest) {
-  if (!isSystemAdmin(request)) {
+  if (!(await isSystemAdminRequest(request))) {
     return NextResponse.json(
       { error: 'Only the system Admin account can perform a hard reset.' },
       { status: 403 }

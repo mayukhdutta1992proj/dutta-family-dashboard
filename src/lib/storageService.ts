@@ -25,6 +25,7 @@ export interface UploadResult {
   viewURL:      string; // Google Drive viewer URL (opens in browser)
   downloadURL:  string; // Direct download URL
   storagePath:  string; // Drive file ID (used for deletion)
+  driveAccountId: string; // which connected Drive account this file lives in
 }
 
 /**
@@ -71,6 +72,7 @@ export async function uploadFamilyDoc(
     viewURL: result.viewURL,
     downloadURL: result.downloadURL,
     storagePath: result.fileId,
+    driveAccountId: result.driveAccountId || 'default',
   };
 }
 
@@ -78,11 +80,11 @@ export async function uploadFamilyDoc(
  * Delete a file from Google Drive by its file ID (stored as storagePath).
  * Only callable by admin — enforced at UI + Firestore rule level.
  */
-export async function deleteFamilyDoc(storagePath: string): Promise<void> {
+export async function deleteFamilyDoc(storagePath: string, driveAccountId?: string): Promise<void> {
   const res = await fetch('/api/drive/delete', {
     method:  'DELETE',
     headers: { 'Content-Type': 'application/json' },
-    body:    JSON.stringify({ fileId: storagePath }),
+    body:    JSON.stringify({ fileId: storagePath, driveAccountId }),
   });
 
   if (!res.ok) {

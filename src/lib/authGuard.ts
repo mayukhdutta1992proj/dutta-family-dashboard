@@ -3,41 +3,154 @@
 // Server-side auth helpers for API routes. Next.js middleware does NOT run on
 // /api/* routes (see middleware.ts matcher), so every API route that touches
 // sensitive data or actions must check the session cookie itself.
+//
+// REVOCATION: removing a member on the Members page takes effect within a
+// few minutes (not the full session length) — see getVerifiedMember's cache.
+//
+// PER-MEMBER SESSION DURATION: the hardcoded System Admin can set a custom
+// session length per member (authorised_users/{email}.sessionDurationHours).
+// The cookie itself carries a generous 30-day browser-side ceiling
+// (see verify-otp route) — the REAL expiry is computed here as
+// loginAt + sessionDurationHours, so changing a member's configured
+// duration takes effect on their very next request (subject to the same
+// short revocation cache), without needing to touch the browser's cookie
+// at all.
+//
+// The hardcoded System Admin session itself (no email, or the
+// 'admin@local' sentinel) is exempt from all of this — it was never in
+// Firestore to begin with, and must keep working even if Firestore/Firebase
+// is down. Its own session length stays fixed via the cookie's Max-Age.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest } from 'next/server';
+import { getAdminDb } from './firebaseAdmin';
 
-export function isAuthenticatedRequest(request: NextRequest): boolean {
-  const sessionCookie = request.cookies.get('dutta_session');
-  const adminCookie   = request.cookies.get('dutta_admin_session');
-  return !!sessionCookie || !!adminCookie;
+const REVOCATION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const DEFAULT_SESSION_HOURS = 24;
+
+interface CachedMember { role: string; name: string; sessionDurationHours: number; checkedAt: number }
+const revocationCache = new Map<string, CachedMember>();
+
+interface SessionCookiePayload {
+  role: string;
+  name: string;
+  email?: string;   // present for OTP-based member sessions; absent for hardcoded Admin
+  loginAt?: number; // ms timestamp — used to compute per-member session expiry
 }
 
-export function isAdminRequest(request: NextRequest): boolean {
-  const adminCookie = request.cookies.get('dutta_admin_session');
-  if (adminCookie?.value === 'true') return true;
-
+function parseSessionCookie(request: NextRequest): SessionCookiePayload | null {
   const sessionCookie = request.cookies.get('dutta_session');
   try {
     const parsed = JSON.parse(sessionCookie?.value || '{}');
-    return parsed.role === 'admin';
-  } catch {
-    return false;
-  }
-}
-
-// Returns the CURRENT request's authoritative identity, read straight from
-// the session cookie. Never trust a name/role the client claims in a
-// request body instead — browser-side JS state can go stale (e.g. a second
-// tab still holding an old session), but the cookie sent with THIS exact
-// request always reflects who is really making it right now.
-export function getSessionUser(request: NextRequest): { name: string; role: string } | null {
-  const sessionCookie = request.cookies.get('dutta_session');
-  try {
-    const parsed = JSON.parse(sessionCookie?.value || '{}');
-    if (parsed.name && parsed.role) return { name: parsed.name, role: parsed.role };
+    if (parsed.name && parsed.role) return parsed;
   } catch {
     // fall through
   }
   return null;
+}
+
+/**
+ * Re-verifies an email-based session against Firestore, using a short
+ * in-memory cache so most requests never touch the database. Returns null
+ * if the member no longer exists (removed) — this is what makes both
+ * removal AND a session-duration change take effect quickly instead of
+ * waiting for the cookie to expire naturally.
+ */
+async function getVerifiedMember(email: string): Promise<{ role: string; name: string; sessionDurationHours: number } | null> {
+  const cached = revocationCache.get(email);
+  if (cached && Date.now() - cached.checkedAt < REVOCATION_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  try {
+    const db = getAdminDb();
+    const snap = await db.collection('authorised_users').doc(email).get();
+    if (!snap.exists) {
+      revocationCache.delete(email);
+      return null; // removed — no longer authorised
+    }
+    const data = snap.data()!;
+    const result = {
+      role: data.role as string,
+      name: data.name as string,
+      sessionDurationHours: typeof data.sessionDurationHours === 'number' ? data.sessionDurationHours : DEFAULT_SESSION_HOURS,
+    };
+    revocationCache.set(email, { ...result, checkedAt: Date.now() });
+    return result;
+  } catch (err) {
+    // If Firestore is briefly unreachable, fail open using the cookie's
+    // last-known values rather than locking everyone out.
+    console.warn('[authGuard] Firestore check failed, trusting cached value', err);
+    return cached || null;
+  }
+}
+
+/** Resolves the current request's verified identity, or null if not authenticated / no longer authorised / session expired. */
+async function resolveIdentity(request: NextRequest): Promise<SessionCookiePayload | null> {
+  const adminCookie = request.cookies.get('dutta_admin_session');
+  const parsed = parseSessionCookie(request);
+
+  if (!parsed && adminCookie?.value !== 'true') return null;
+
+  // Hardcoded System Admin session — no email, or the 'admin@local'
+  // sentinel. Exempt from Firestore checks and from per-member duration
+  // config; its own session length is fixed via the cookie's Max-Age.
+  const isSystemAdminSentinel = !parsed?.email || parsed.email === 'admin@local';
+  if (isSystemAdminSentinel) {
+    if (adminCookie?.value === 'true' || parsed?.role === 'admin') {
+      return parsed || { role: 'admin', name: 'Admin' };
+    }
+    return parsed;
+  }
+
+  // At this point email is guaranteed present (the sentinel check above
+  // already handled the no-email / admin@local cases) — this guard just
+  // lets TypeScript narrow the optional type; it's unreachable in practice.
+  if (!parsed.email) return null;
+
+  // Email-based member session — re-verify against Firestore (cached).
+  const verified = await getVerifiedMember(parsed.email);
+  if (!verified) return null; // member was removed — revoke immediately
+
+  // Enforce the per-member session duration. If the cookie predates this
+  // feature and has no loginAt, skip the check (backward-compat — they'll
+  // get a proper loginAt on their next fresh login regardless).
+  if (parsed.loginAt) {
+    const expiresAt = parsed.loginAt + verified.sessionDurationHours * 60 * 60 * 1000;
+    if (Date.now() > expiresAt) return null; // session duration elapsed — force re-login
+  }
+
+  return { role: verified.role, name: verified.name, email: parsed.email, loginAt: parsed.loginAt };
+}
+
+export async function isAuthenticatedRequest(request: NextRequest): Promise<boolean> {
+  return (await resolveIdentity(request)) !== null;
+}
+
+export async function isAdminRequest(request: NextRequest): Promise<boolean> {
+  const identity = await resolveIdentity(request);
+  return identity?.role === 'admin';
+}
+
+/**
+ * True only for the literal hardcoded System Admin login (username
+ * "Admin") — NOT any admin-role member logged in via OTP (e.g. Mayukh).
+ * Used to gate the most sensitive, rarely-used actions: Hard Reset and
+ * managing per-member session durations.
+ */
+export async function isSystemAdminRequest(request: NextRequest): Promise<boolean> {
+  const identity = await resolveIdentity(request);
+  const isSentinelEmail = !identity?.email || identity.email === 'admin@local';
+  return identity?.role === 'admin' && identity?.name === 'Admin' && isSentinelEmail;
+}
+
+// Returns the CURRENT request's authoritative identity, re-verified against
+// Firestore for email-based sessions (cached ~5 min). Never trust a
+// name/role the client claims in a request body instead — browser-side JS
+// state can go stale (e.g. a second tab still holding an old session), but
+// this reflects who is really authorised right now.
+export async function getSessionUser(request: NextRequest): Promise<{ name: string; role: string } | null> {
+  const identity = await resolveIdentity(request);
+  if (!identity) return null;
+  return { name: identity.name, role: identity.role };
 }

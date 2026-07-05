@@ -1,12 +1,14 @@
 // src/app/api/drive/upload/route.ts
 // ─────────────────────────────────────────────────────────────────────────────
 // Server-side API route — files never touch the client's Drive directly.
-// Uses OAuth refresh token (stored in .env.local) to get short-lived
-// access tokens on demand. Scope: drive.file — only touches files this app
-// creates. Cannot read, edit, or delete any pre-existing Drive files.
+// Automatically picks whichever connected Drive account has room (see
+// src/lib/googleDrive.ts) — starting with the original account, then any
+// extra ones System Admin has connected, so uploads keep working
+// transparently once one account fills up. Family members never see or
+// choose an account; this is entirely automatic.
 //
 // Security model:
-//   • Refresh token is server-only (no NEXT_PUBLIC_ prefix — never sent to browser)
+//   • Refresh tokens are server-only, never sent to the browser
 //   • Files shared as "anyone with link can view" (URLs are 40-char random IDs,
 //     stored in Firestore behind auth rules — effectively private)
 //   • Max file size: 20 MB
@@ -14,7 +16,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { isAuthenticatedRequest } from '@/lib/authGuard';
-import { getDriveAccessToken } from '@/lib/googleDrive';
+import { getDriveAccessToken, getActiveUploadAccountId, invalidateActiveAccountCache, isStorageQuotaError } from '@/lib/googleDrive';
 import { getAdminDb } from '@/lib/firebaseAdmin';
 
 const DRIVE_FILES_URL  = 'https://www.googleapis.com/drive/v3/files';
@@ -56,7 +58,6 @@ async function getOrCreateFolder(
 
   if (searchData.files?.length > 0) return searchData.files[0].id as string;
 
-  // Create it
   const createRes = await fetch(DRIVE_FILES_URL, {
     method:  'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
@@ -71,10 +72,65 @@ async function getOrCreateFolder(
   return createData.id as string;
 }
 
+// ── Actual upload attempt against ONE specific account ──────────────────────
+
+async function attemptUpload(accountId: string, file: File, category: string, fileName: string) {
+  const accessToken = await getDriveAccessToken(accountId);
+
+  const rootId    = await getOrCreateFolder(accessToken, 'DuttaFamilyDashboard');
+  const subFolder = await getDriveFolderForCategory(category);
+  const folderId  = await getOrCreateFolder(accessToken, subFolder, rootId);
+
+  const safeName   = `${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+  const fileBuffer = await file.arrayBuffer();
+
+  const boundary   = '-------DuttaDashboardBoundary';
+  const delimiter  = `\r\n--${boundary}\r\n`;
+  const closeDelim = `\r\n--${boundary}--`;
+
+  const metadataStr = JSON.stringify({ name: safeName, parents: [folderId] });
+  const metadataPart = `Content-Type: application/json; charset=UTF-8\r\n\r\n${metadataStr}`;
+  const mediaPart = `Content-Type: ${file.type}\r\n\r\n`;
+
+  const metadataBytes = new TextEncoder().encode(delimiter + metadataPart + delimiter + mediaPart);
+  const closeBytes    = new TextEncoder().encode(closeDelim);
+
+  const combined = new Uint8Array(metadataBytes.length + fileBuffer.byteLength + closeBytes.length);
+  combined.set(metadataBytes, 0);
+  combined.set(new Uint8Array(fileBuffer), metadataBytes.length);
+  combined.set(closeBytes, metadataBytes.length + fileBuffer.byteLength);
+
+  const uploadRes = await fetch(DRIVE_UPLOAD_URL, {
+    method:  'POST',
+    headers: {
+      Authorization:  `Bearer ${accessToken}`,
+      'Content-Type': `multipart/related; boundary="${boundary}"`,
+    },
+    body: combined,
+  });
+
+  const uploadData = await uploadRes.json();
+  if (!uploadRes.ok || !uploadData.id) {
+    const quotaError = isStorageQuotaError(uploadData);
+    const err: any = new Error(`Drive upload failed: ${JSON.stringify(uploadData)}`);
+    err.isQuotaError = quotaError;
+    throw err;
+  }
+
+  // Share as "anyone with the link can view"
+  await fetch(`${DRIVE_FILES_URL}/${uploadData.id}/permissions`, {
+    method:  'POST',
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+  });
+
+  return uploadData.id as string;
+}
+
 // ── POST /api/drive/upload ────────────────────────────────────────────────────
 
 export async function POST(request: NextRequest) {
-  if (!isAuthenticatedRequest(request)) {
+  if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
@@ -86,73 +142,35 @@ export async function POST(request: NextRequest) {
     if (!file || !category || !fileName) {
       return NextResponse.json({ error: 'Missing file, category, or fileName' }, { status: 400 });
     }
-
     if (file.size > 20 * 1024 * 1024) {
       return NextResponse.json({ error: 'File too large. Maximum size is 20 MB.' }, { status: 400 });
     }
 
-    const accessToken = await getDriveAccessToken();
+    let accountId = await getActiveUploadAccountId();
+    let fileId: string;
 
-    // Ensure DuttaFamilyDashboard/Category folder structure exists
-    const rootId     = await getOrCreateFolder(accessToken, 'DuttaFamilyDashboard');
-    const subFolder  = await getDriveFolderForCategory(category);
-    const folderId   = await getOrCreateFolder(accessToken, subFolder, rootId);
-
-    // Safe filename with timestamp prefix to avoid collisions
-    const safeName   = `${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    const fileBuffer = await file.arrayBuffer();
-
-    // Multipart upload: metadata + file body
-    const boundary  = '-------DuttaDashboardBoundary';
-    const delimiter = `\r\n--${boundary}\r\n`;
-    const closeDelim = `\r\n--${boundary}--`;
-
-    const metadataStr = JSON.stringify({ name: safeName, parents: [folderId] });
-    const metadataPart =
-      `Content-Type: application/json; charset=UTF-8\r\n\r\n${metadataStr}`;
-    const mediaPart =
-      `Content-Type: ${file.type}\r\n\r\n`;
-
-    const metadataBytes = new TextEncoder().encode(delimiter + metadataPart + delimiter + mediaPart);
-    const closeBytes    = new TextEncoder().encode(closeDelim);
-
-    const combined = new Uint8Array(
-      metadataBytes.length + fileBuffer.byteLength + closeBytes.length
-    );
-    combined.set(metadataBytes, 0);
-    combined.set(new Uint8Array(fileBuffer), metadataBytes.length);
-    combined.set(closeBytes, metadataBytes.length + fileBuffer.byteLength);
-
-    const uploadRes = await fetch(DRIVE_UPLOAD_URL, {
-      method:  'POST',
-      headers: {
-        Authorization:  `Bearer ${accessToken}`,
-        'Content-Type': `multipart/related; boundary="${boundary}"`,
-      },
-      body: combined,
-    });
-
-    const uploadData = await uploadRes.json();
-    if (!uploadData.id) {
-      throw new Error(`Drive upload failed: ${JSON.stringify(uploadData)}`);
+    try {
+      fileId = await attemptUpload(accountId, file, category, fileName);
+    } catch (err: any) {
+      // If the chosen account turned out to be full (quota changed since
+      // our last cached check), re-evaluate fresh and retry once on
+      // whichever account is actually available now — transparent to the
+      // person uploading, no manual account-switching ever required.
+      if (err.isQuotaError) {
+        invalidateActiveAccountCache();
+        accountId = await getActiveUploadAccountId(true);
+        fileId = await attemptUpload(accountId, file, category, fileName);
+      } else {
+        throw err;
+      }
     }
 
-    // Share as "anyone with the link can view"
-    // URL is 40-char random ID — not guessable; stored behind Firestore auth rules
-    await fetch(`${DRIVE_FILES_URL}/${uploadData.id}/permissions`, {
-      method:  'POST',
-      headers: {
-        Authorization:  `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ role: 'reader', type: 'anyone' }),
-    });
-
     return NextResponse.json({
-      fileId:      uploadData.id,
-      viewURL:     `https://drive.google.com/file/d/${uploadData.id}/view`,
-      downloadURL: `/api/drive/download?fileId=${uploadData.id}&filename=${encodeURIComponent(fileName)}`,
-      storagePath: uploadData.id, // fileId doubles as storagePath for deletion
+      fileId,
+      viewURL:      `https://drive.google.com/file/d/${fileId}/view`,
+      downloadURL:  `/api/drive/download?fileId=${fileId}&filename=${encodeURIComponent(fileName)}&driveAccountId=${accountId}`,
+      storagePath:  fileId,
+      driveAccountId: accountId,
     });
   } catch (err: any) {
     console.error('[Drive Upload Error]', err);

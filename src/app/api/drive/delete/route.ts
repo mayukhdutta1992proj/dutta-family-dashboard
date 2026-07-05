@@ -4,19 +4,19 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdminRequest } from '@/lib/authGuard';
-import { getDriveAccessToken } from '@/lib/googleDrive';
+import { getDriveAccessToken, DEFAULT_ACCOUNT_ID } from '@/lib/googleDrive';
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 
 export async function DELETE(request: NextRequest) {
-  if (!isAdminRequest(request)) {
+  if (!(await isAdminRequest(request))) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {
-    const { fileId } = await request.json();
+    const { fileId, driveAccountId } = await request.json();
     if (!fileId) return NextResponse.json({ error: 'Missing fileId' }, { status: 400 });
 
-    const accessToken = await getDriveAccessToken();
+    const accessToken = await getDriveAccessToken(driveAccountId || DEFAULT_ACCOUNT_ID);
 
     const res = await fetch(`${DRIVE_FILES_URL}/${fileId}`, {
       method:  'DELETE',
