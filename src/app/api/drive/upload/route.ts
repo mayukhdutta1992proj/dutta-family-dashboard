@@ -11,66 +11,17 @@
 //   • Refresh tokens are server-only, never sent to the browser
 //   • Files shared as "anyone with link can view" (URLs are 40-char random IDs,
 //     stored in Firestore behind auth rules — effectively private)
-//   • Max file size: 20 MB
+//   • Max file size: 4 MB (documents only — photos/video use the chunked
+//     pipeline instead, see video-upload-init/chunk/finalize)
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
 import { isAuthenticatedRequest } from '@/lib/authGuard';
 import { getDriveAccessToken, getActiveUploadAccountId, invalidateActiveAccountCache, isStorageQuotaError } from '@/lib/googleDrive';
-import { getAdminDb } from '@/lib/firebaseAdmin';
+import { getCategorySettings, getOrCreateFolder } from '@/lib/driveFolders';
 
 const DRIVE_FILES_URL  = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
-
-// ── Category → Drive folder lookup (Firestore-backed, admin-manageable) ─────
-
-async function getDriveFolderForCategory(categoryName: string): Promise<string> {
-  try {
-    const db = getAdminDb();
-    const snap = await db.collection('doc_categories')
-      .where('name', '==', categoryName)
-      .limit(1)
-      .get();
-    if (!snap.empty) {
-      return snap.docs[0].data().driveFolder || categoryName;
-    }
-  } catch (err) {
-    console.warn('[getDriveFolderForCategory] lookup failed, falling back to "Other"', err);
-  }
-  return 'Other';
-}
-
-// ── Folder helper — find or create ───────────────────────────────────────────
-
-async function getOrCreateFolder(
-  accessToken: string,
-  name: string,
-  parentId?: string
-): Promise<string> {
-  const parentClause = parentId ? ` and '${parentId}' in parents` : '';
-  const q = `name='${name}' and mimeType='application/vnd.google-apps.folder' and trashed=false${parentClause}`;
-
-  const searchRes = await fetch(
-    `${DRIVE_FILES_URL}?q=${encodeURIComponent(q)}&fields=files(id)&spaces=drive`,
-    { headers: { Authorization: `Bearer ${accessToken}` } }
-  );
-  const searchData = await searchRes.json();
-
-  if (searchData.files?.length > 0) return searchData.files[0].id as string;
-
-  const createRes = await fetch(DRIVE_FILES_URL, {
-    method:  'POST',
-    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name,
-      mimeType: 'application/vnd.google-apps.folder',
-      ...(parentId ? { parents: [parentId] } : {}),
-    }),
-  });
-  const createData = await createRes.json();
-  if (!createData.id) throw new Error(`Failed to create folder "${name}": ${JSON.stringify(createData)}`);
-  return createData.id as string;
-}
 
 // ── Actual upload attempt against ONE specific account ──────────────────────
 
@@ -78,7 +29,7 @@ async function attemptUpload(accountId: string, file: File, category: string, fi
   const accessToken = await getDriveAccessToken(accountId);
 
   const rootId    = await getOrCreateFolder(accessToken, 'DuttaFamilyDashboard');
-  const subFolder = await getDriveFolderForCategory(category);
+  const { driveFolder: subFolder } = await getCategorySettings(category);
   const folderId  = await getOrCreateFolder(accessToken, subFolder, rootId);
 
   const safeName   = `${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
@@ -142,11 +93,20 @@ export async function POST(request: NextRequest) {
     if (!file || !category || !fileName) {
       return NextResponse.json({ error: 'Missing file, category, or fileName' }, { status: 400 });
     }
-    if (file.size > 20 * 1024 * 1024) {
-      return NextResponse.json({ error: 'File too large. Maximum size is 20 MB.' }, { status: 400 });
+    if (file.size > 4 * 1024 * 1024) {
+      return NextResponse.json({ error: 'File too large. Maximum size is 4 MB.' }, { status: 400 });
     }
 
-    let accountId = await getActiveUploadAccountId();
+    let accountId: string;
+    try {
+      const { excludeDefaultDrive } = await getCategorySettings(category);
+      accountId = await getActiveUploadAccountId(false, excludeDefaultDrive);
+    } catch (err: any) {
+      // Thrown specifically when a category requires a secondary drive
+      // (e.g. Photos/Videos) but none is available — never silently fall
+      // back to Drive A in that case.
+      return NextResponse.json({ error: err.message || 'No suitable Drive account available.' }, { status: 400 });
+    }
     let fileId: string;
 
     try {
@@ -158,7 +118,8 @@ export async function POST(request: NextRequest) {
       // person uploading, no manual account-switching ever required.
       if (err.isQuotaError) {
         invalidateActiveAccountCache();
-        accountId = await getActiveUploadAccountId(true);
+        const { excludeDefaultDrive } = await getCategorySettings(category);
+        accountId = await getActiveUploadAccountId(true, excludeDefaultDrive);
         fileId = await attemptUpload(accountId, file, category, fileName);
       } else {
         throw err;

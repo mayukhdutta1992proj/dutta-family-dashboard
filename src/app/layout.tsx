@@ -2,6 +2,7 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { VideoUploadProvider } from '@/contexts/VideoUploadContext';
 import { Toaster } from 'react-hot-toast';
 
 export const metadata: Metadata = {
@@ -42,7 +43,9 @@ export default function RootLayout({
       </head>
       <body>
         <AuthProvider>
-          {children}
+          <VideoUploadProvider>
+            {children}
+          </VideoUploadProvider>
           <Toaster
             position="top-center"
             toastOptions={{

@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {
-    const { name, icon, color, driveFolder } = await request.json();
+    const { name, icon, color, driveFolder, excludeDefaultDrive } = await request.json();
     const trimmedName = (name || '').trim();
 
     if (!trimmedName) {
@@ -63,6 +63,11 @@ export async function POST(request: NextRequest) {
       icon: icon || '📄',
       color: color || 'gray',
       driveFolder: (driveFolder || trimmedName).replace(/[^a-zA-Z0-9 _-]/g, ''),
+      // When true, documents in this category are never stored in the
+      // original Drive account (Drive A) — always routed to a secondary
+      // connected account. Used for Photos/Videos, and any future
+      // category with the same requirement.
+      excludeDefaultDrive: !!excludeDefaultDrive,
       createdAt: new Date(),
     });
 

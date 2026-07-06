@@ -2,6 +2,7 @@
 // src/components/layout/AppShell.tsx
 
 import { useAuth } from '@/contexts/AuthContext';
+import { useVideoUpload } from '@/contexts/VideoUploadContext';
 import { useRouter, usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
@@ -23,6 +24,7 @@ const NAV: NavItem[] = [
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading, signOut } = useAuth();
+  const { uploads, dismissUpload, cancelUpload } = useVideoUpload();
   const router = useRouter();
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -174,6 +176,49 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </div>
       </nav>
+
+      {/* Persistent chunked-upload indicator (photos + video) — stays visible across page
+          navigation since it lives in the app shell, not a specific page.
+          Hidden specifically on /family, since that page shows its own
+          inline progress bar in the classic original spot instead — this
+          avoids showing the same upload's progress twice at once.
+          Only disappears if the browser tab is fully closed. */}
+      {uploads.length > 0 && pathname !== '/family' && (
+        <div className="fixed bottom-16 md:bottom-4 right-4 z-50 space-y-2 w-72">
+          {uploads.map((u) => (
+            <div key={u.id} className="bg-white rounded-xl shadow-lg border border-gray-200 p-3">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-xs font-semibold font-body text-navy-700 truncate flex-1 mr-2">
+                  📤 {u.fileName}
+                </span>
+                {(u.status === 'done' || u.status === 'error') ? (
+                  <button onClick={() => dismissUpload(u.id)} className="text-gray-400 hover:text-gray-600 text-xs">✕</button>
+                ) : (
+                  <button onClick={() => cancelUpload(u.id)} className="text-red-400 hover:text-red-600 text-xs">Cancel</button>
+                )}
+              </div>
+              {u.status === 'error' ? (
+                <p className="text-xs text-red-500 font-body">{u.errorMessage}</p>
+              ) : u.status === 'done' ? (
+                <p className="text-xs text-emerald-600 font-body">✓ Upload complete</p>
+              ) : (
+                <>
+                  <div className="h-1.5 bg-gray-100 rounded-full overflow-hidden mb-1">
+                    <div
+                      className="h-full bg-navy-700 rounded-full transition-all"
+                      style={{ width: `${u.percent}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-gray-400 font-body">
+                    {u.status === 'finalizing' ? 'Finalizing…' : `${u.percent}%`}
+                    {u.showBackgroundNotice && u.status === 'uploading' && ' · we\'ll email you when done'}
+                  </p>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

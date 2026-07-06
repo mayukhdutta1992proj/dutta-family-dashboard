@@ -33,11 +33,15 @@ const db = admin.firestore();
 
 // Matches the existing hardcoded categories + their current Drive folder names.
 const CATEGORIES = [
-  { name: 'Mediclaim',    icon: '🏥', color: 'blue',   driveFolder: 'Mediclaim'     },
-  { name: 'Prescription', icon: '💊', color: 'green',  driveFolder: 'Prescriptions' },
-  { name: 'Appointment',  icon: '📅', color: 'purple', driveFolder: 'Appointments'  },
-  { name: 'Insurance',    icon: '🛡️', color: 'teal',   driveFolder: 'Insurance'     },
-  { name: 'Other',        icon: '📄', color: 'gray',   driveFolder: 'Other'         },
+  { name: 'Mediclaim',     icon: '🏥', color: 'blue',   driveFolder: 'Mediclaim'      },
+  { name: 'Prescription',  icon: '💊', color: 'green',  driveFolder: 'Prescriptions'  },
+  { name: 'Appointment',   icon: '📅', color: 'purple', driveFolder: 'Appointments'   },
+  { name: 'Insurance',     icon: '🛡️', color: 'teal',   driveFolder: 'Insurance'      },
+  // excludeDefaultDrive: true — these never go to Drive A (the original
+  // account), always routed to the next available connected drive instead.
+  // Keeps the original account free of large media files.
+  { name: 'Photos/Videos', icon: '🖼️', color: 'pink',   driveFolder: 'PhotosVideos', excludeDefaultDrive: true },
+  { name: 'Other',         icon: '📄', color: 'gray',   driveFolder: 'Other'          },
 ];
 
 async function seed() {

@@ -7,17 +7,14 @@ import { useState, useEffect, useCallback } from 'react';
 import { useDropzone } from 'react-dropzone';
 import AppShell from '@/components/layout/AppShell';
 import { useAuth } from '@/contexts/AuthContext';
+import { useVideoUpload } from '@/contexts/VideoUploadContext';
 import {
   subscribeToFamilyDocs,
-  addDocMetadata,
   deleteDocMetadata,
   DocMetadata,
 } from '@/lib/firestore';
 import {
-  uploadFamilyDoc,
   deleteFamilyDoc,
-  MAX_FILE_BYTES,
-  ALLOWED_MIME_TYPES,
 } from '@/lib/storageService';
 import { getCategoryBadgeClass, CATEGORY_COLOR_KEYS } from '@/lib/categoryColors';
 import { guessExpiryDateFromPdf } from '@/lib/pdfDateExtractor';
@@ -30,6 +27,7 @@ interface Category {
   icon: string;
   color: string;
   driveFolder: string;
+  excludeDefaultDrive?: boolean;
 }
 
 const inrFmt = (n: number) =>
@@ -136,10 +134,14 @@ function DocCard({
 
 export default function FamilyPage() {
   const { user } = useAuth();
+  const { uploads: videoUploads, startUpload: startVideoUpload } = useVideoUpload();
+  // Most recent upload that's still in progress — mirrors the old
+  // single-file inline progress bar, even though multiple uploads could
+  // technically run at once now (a second one just wouldn't show inline
+  // here, but still tracks in the floating indicator on every page).
+  const activeInlineUpload = [...videoUploads].reverse().find((u) => u.status === 'uploading' || u.status === 'finalizing' || u.status === 'starting');
   const [docs, setDocs]                   = useState<DocMetadata[]>([]);
   const [loading, setLoading]             = useState(true);
-  const [uploading, setUploading]         = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
   const [docName, setDocName]             = useState('');
   const [categories, setCategories]       = useState<Category[]>([]);
   const [category, setCategory]           = useState<string>('');
@@ -163,6 +165,7 @@ export default function FamilyPage() {
   const [newCatName, setNewCatName]       = useState('');
   const [newCatIcon, setNewCatIcon]       = useState('📄');
   const [newCatColor, setNewCatColor]     = useState('gray');
+  const [newCatExcludeDefault, setNewCatExcludeDefault] = useState(false);
   const [addingCat, setAddingCat]         = useState(false);
   const [removingCatId, setRemovingCatId] = useState<string | null>(null);
   const [memberNames, setMemberNames]     = useState<string[]>([]);
@@ -278,12 +281,15 @@ export default function FamilyPage() {
       const res = await fetch('/api/admin/categories', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newCatName.trim(), icon: newCatIcon, color: newCatColor, driveFolder: newCatName.trim() }),
+        body: JSON.stringify({
+          name: newCatName.trim(), icon: newCatIcon, color: newCatColor, driveFolder: newCatName.trim(),
+          excludeDefaultDrive: newCatExcludeDefault,
+        }),
       });
       const data = await res.json();
       if (!res.ok) { toast.error(data.error || 'Failed to add category.'); return; }
       toast.success(`"${newCatName.trim()}" category added!`);
-      setNewCatName(''); setNewCatIcon('📄'); setNewCatColor('gray');
+      setNewCatName(''); setNewCatIcon('📄'); setNewCatColor('gray'); setNewCatExcludeDefault(false);
       loadCategories();
     } catch {
       toast.error('Failed to add category.');
@@ -321,18 +327,30 @@ export default function FamilyPage() {
     return () => unsub();
   }, []);
 
+  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB — applies to every file type now
+
   const onDrop = useCallback((accepted: File[], rejected: any[]) => {
     if (rejected.length > 0) {
       const code = rejected[0].errors[0]?.code;
-      if (code === 'file-too-large') toast.error('File too large. Maximum 10 MB on Spark plan.');
-      else if (code === 'file-invalid-type') toast.error('Only PDF, JPG, PNG, WEBP, and DOCX supported.');
+      if (code === 'file-invalid-type') toast.error('Only PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, and WEBM supported.');
       else toast.error('Invalid file.');
       return;
     }
     if (accepted.length > 0) {
       const file = accepted[0];
+
+      if (file.size > MAX_UPLOAD_BYTES) {
+        toast.error('File too large. Maximum 10 GB.');
+        return;
+      }
+
       setSelectedFile(file);
       if (!docName) setDocName(file.name.replace(/\.[^/.]+$/, ''));
+      // Clear any stale validation errors from a previous failed submit
+      // attempt — selecting a file (and auto-filling the name from it)
+      // should immediately clear both "file required" and "name required",
+      // not wait for the next click on Upload.
+      setFormErrors((prev) => ({ ...prev, file: '', docName: '' }));
 
       // Best-effort scan for an expiry/renewal date inside the PDF text.
       // Still fully editable afterward — this is just a convenience guess.
@@ -356,18 +374,32 @@ export default function FamilyPage() {
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     multiple: false,
-    maxSize: MAX_FILE_BYTES,
+    // No maxSize here — every accepted type shares one 10GB ceiling now,
+    // checked inside onDrop above.
     accept: {
       'application/pdf': ['.pdf'],
       'image/jpeg': ['.jpg', '.jpeg'],
       'image/png': ['.png'],
       'image/webp': ['.webp'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
+      'application/vnd.ms-powerpoint': ['.ppt'],
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+      'application/vnd.ms-excel': ['.xls'],
+      'video/mp4': ['.mp4'],
+      'video/quicktime': ['.mov'],
+      'video/webm': ['.webm'],
     },
   });
 
   const isAppointmentCategory = category.trim().toLowerCase() === 'appointment';
 
+  // Every file type — documents, photos, video, PPT/XLS — now goes through
+  // the same chunked upload pipeline (see VideoUploadContext). One simple,
+  // uniform code path, no per-type branching, no separate size limits to
+  // maintain. Returns immediately — the AppShell's floating indicator
+  // tracks progress from here, so the person is free to keep using the
+  // app or navigate away while it continues in the background.
   const handleUpload = async () => {
     const errs: Record<string, string> = {};
     if (!docName.trim()) errs.docName = 'Document name is required.';
@@ -375,48 +407,18 @@ export default function FamilyPage() {
     if (isAppointmentCategory && !appointmentDateTime) errs.appointmentDateTime = 'Appointment date & time is required.';
     if (Object.keys(errs).length) { setFormErrors(errs); return; }
     setFormErrors({});
-    setUploading(true);
-    setUploadProgress(0);
 
-    try {
-      // Upload to Google Drive via server-side API route (automatically
-      // picks whichever connected account has room — invisible to the user)
-      const { viewURL, downloadURL, storagePath, driveAccountId } = await uploadFamilyDoc(
-        selectedFile!,
-        category,
-        (pct) => setUploadProgress(pct)
-      );
-
-      // Save metadata to Firestore (fast lookup, near-real-time sync)
-      await addDocMetadata({
-        docName,
-        category,
-        relatedTo,
-        uploadedBy: user?.name || 'Unknown',
-        expiryDate: expiryDate || null,
-        appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
-        viewURL,
-        downloadURL,
-        storagePath,
-        driveAccountId,
-        fileName: selectedFile!.name,
-        mimeType: selectedFile!.type,
-        size: String(selectedFile!.size),
-      });
-
-      toast.success(
-        isAppointmentCategory
-          ? `"${docName}" uploaded! Appointment confirmation sent.`
-          : `"${docName}" uploaded! Family members have been notified.`
-      );
-      setDocName(''); setCategory(categories[0]?.name || ''); setRelatedTo('All'); setSelectedFile(null);
-      setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
-      setUploadProgress(0);
-    } catch (err: any) {
-      toast.error(err.message || 'Upload failed. Please try again.');
-    } finally {
-      setUploading(false);
-    }
+    startVideoUpload({
+      file: selectedFile!,
+      docName,
+      category,
+      relatedTo,
+      expiryDate: expiryDate || null,
+      appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
+    });
+    toast.success(`"${docName}" upload started — tracked at the bottom of your screen.`);
+    setDocName(''); setCategory(categories[0]?.name || ''); setRelatedTo('All'); setSelectedFile(null);
+    setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
   };
 
   const handleDelete = async (doc: DocMetadata) => {
@@ -545,28 +547,34 @@ export default function FamilyPage() {
                 <p className="font-body text-sm text-gray-600">
                   {isDragActive ? 'Drop your file here…' : 'Drag & drop, or click to browse'}
                 </p>
-                <p className="text-xs text-gray-400">PDF, JPG, PNG, WEBP, DOCX · Max 10 MB</p>
+                <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, WEBM · Max 10 GB</p>
               </div>
             )}
           </div>
           {formErrors.file && <p className="text-red-500 text-xs mb-2">⚠️ {formErrors.file}</p>}
 
-          {/* Progress bar */}
-          {uploading && (
+          {/* Same inline progress bar look as before — now driven by the
+              chunked upload Context instead of blocking, synchronous
+              state. Shows the most recent active upload; a floating
+              version (AppShell) takes over once you navigate away from
+              this page, since the upload keeps running in the background. */}
+          {activeInlineUpload && (
             <div className="mb-3">
               <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
                 <div className="h-full bg-navy-500 rounded-full transition-all duration-200"
-                  style={{ width: `${uploadProgress}%` }} />
+                  style={{ width: `${activeInlineUpload.percent}%` }} />
               </div>
               <p className="text-xs text-gray-400 font-body mt-1">
-                Uploading to Google Drive… {uploadProgress}%
+                {activeInlineUpload.status === 'finalizing'
+                  ? 'Finalizing…'
+                  : `Uploading to Google Drive… ${activeInlineUpload.percent}%`}
               </p>
             </div>
           )}
 
-          <button onClick={handleUpload} disabled={uploading}
+          <button onClick={handleUpload}
             className="w-full py-2.5 bg-navy-700 text-white rounded-xl font-semibold font-body hover:bg-navy-900 transition-all disabled:opacity-50 text-sm">
-            {uploading ? '⬆️ Uploading…' : '⬆️ Upload to Google Drive'}
+            ⬆️ Upload to Google Drive
           </button>
         </div>
 
@@ -613,9 +621,16 @@ export default function FamilyPage() {
             <div className="space-y-2">
               {categories.map((c) => (
                 <div key={c.id} className="flex items-center justify-between bg-gray-50 rounded-xl px-3 py-2">
-                  <span className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-body font-medium ${getCategoryBadgeClass(c.color)}`}>
-                    {c.icon} {c.name}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full font-body font-medium ${getCategoryBadgeClass(c.color)}`}>
+                      {c.icon} {c.name}
+                    </span>
+                    {c.excludeDefaultDrive && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-100 text-purple-600 font-body font-medium" title="Never stored in Drive A">
+                        🚫 Drive A
+                      </span>
+                    )}
+                  </div>
                   <button
                     onClick={() => handleRemoveCategory(c)}
                     disabled={removingCatId === c.id}
@@ -642,6 +657,13 @@ export default function FamilyPage() {
                   {CATEGORY_COLOR_KEYS.map(k => <option key={k} value={k}>{k}</option>)}
                 </select>
               </div>
+              <label className="flex items-center gap-2 mt-2.5 cursor-pointer">
+                <input type="checkbox" checked={newCatExcludeDefault} onChange={(e) => setNewCatExcludeDefault(e.target.checked)}
+                  className="rounded border-gray-300" />
+                <span className="text-xs text-gray-600 font-body">
+                  🚫 Never store this category in Drive A (always use a secondary connected drive)
+                </span>
+              </label>
               <button
                 onClick={handleAddCategory}
                 disabled={addingCat}

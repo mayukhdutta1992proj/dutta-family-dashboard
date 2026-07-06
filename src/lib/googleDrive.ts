@@ -26,11 +26,12 @@ export const DEFAULT_ACCOUNT_ID = 'default';
 // close to full, leaving a safety margin rather than upload failures.
 const STORAGE_SAFETY_MARGIN = 0.95;
 
-// Avoids checking storage quota (an extra Drive API call) on every single
-// upload — the "which account should new uploads go to" decision is cached
-// briefly and only re-checked after it expires or an upload actually fails.
+// Separate cache slots for normal routing (starts from Drive A) vs
+// "exclude Drive A" routing (Photos/Videos-style categories) — these are
+// different eligible-account sets and must never share one cached decision.
 const ACTIVE_ACCOUNT_CACHE_MS = 10 * 60 * 1000; // 10 minutes
 let activeAccountCache: { accountId: string; checkedAt: number } | null = null;
+let activeAccountCacheExcludeDefault: { accountId: string; checkedAt: number } | null = null;
 
 interface DriveAccount {
   id: string;
@@ -117,24 +118,39 @@ export async function setForcedAccountOverride(accountId: string | null): Promis
 }
 
 /**
- * Picks which Drive account new uploads should go to: the first
- * (in connection order, default first) that isn't close to full. Cached
- * briefly so this doesn't add a quota-check round-trip to every upload.
+ * Picks which Drive account new uploads should go to: the first eligible
+ * one (in connection order) that isn't close to full. Cached briefly so
+ * this doesn't add a quota-check round-trip to every upload.
+ *
+ * excludeDefault: when true (categories like Photos/Videos flagged with
+ * excludeDefaultDrive), Drive A is never considered at all — even if it
+ * has plenty of room. If no OTHER account is connected or all are full,
+ * this throws rather than silently falling back to Drive A, since that
+ * would violate the whole point of the exclusion.
  */
-export async function getActiveUploadAccountId(forceRefresh = false): Promise<string> {
+export async function getActiveUploadAccountId(forceRefresh = false, excludeDefault = false): Promise<string> {
   const override = await getForcedAccountOverride();
-  if (override) return override; // testing override takes priority over everything
-
-  if (!forceRefresh && activeAccountCache && Date.now() - activeAccountCache.checkedAt < ACTIVE_ACCOUNT_CACHE_MS) {
-    return activeAccountCache.accountId;
+  if (override) {
+    if (excludeDefault && override === DEFAULT_ACCOUNT_ID) {
+      throw new Error('The testing override is forcing uploads to Drive A, but this category is not allowed to use Drive A. Set the override to a different drive or back to Auto.');
+    }
+    return override; // testing override takes priority over everything else
   }
 
-  const accounts = await listAllAccounts();
-  for (const account of accounts) {
+  const cache = excludeDefault ? activeAccountCacheExcludeDefault : activeAccountCache;
+  if (!forceRefresh && cache && Date.now() - cache.checkedAt < ACTIVE_ACCOUNT_CACHE_MS) {
+    return cache.accountId;
+  }
+
+  const allAccounts = await listAllAccounts();
+  const candidates = excludeDefault ? allAccounts.filter((a) => a.id !== DEFAULT_ACCOUNT_ID) : allAccounts;
+
+  for (const account of candidates) {
     try {
       const { usedBytes, limitBytes } = await getStorageUsage(account.id);
       if (usedBytes < limitBytes * STORAGE_SAFETY_MARGIN) {
-        activeAccountCache = { accountId: account.id, checkedAt: Date.now() };
+        const result = { accountId: account.id, checkedAt: Date.now() };
+        if (excludeDefault) activeAccountCacheExcludeDefault = result; else activeAccountCache = result;
         return account.id;
       }
     } catch (err) {
@@ -142,9 +158,15 @@ export async function getActiveUploadAccountId(forceRefresh = false): Promise<st
     }
   }
 
-  // Every connected account is full (or unreachable) — fall back to the
-  // default and let the upload itself fail with a clear error, rather than
-  // silently picking nothing.
+  if (excludeDefault) {
+    // No secondary drive available — do NOT fall back to Drive A, that
+    // would silently break the "never store in the original drive" rule.
+    throw new Error('Storage full');
+  }
+
+  // Normal categories: every connected account is full (or unreachable) —
+  // fall back to the default and let the upload itself fail with a clear
+  // error, rather than silently picking nothing.
   activeAccountCache = { accountId: DEFAULT_ACCOUNT_ID, checkedAt: Date.now() };
   return DEFAULT_ACCOUNT_ID;
 }
@@ -152,6 +174,52 @@ export async function getActiveUploadAccountId(forceRefresh = false): Promise<st
 /** Forces the next upload to re-check quota instead of trusting the cache — used after a storage-full error. */
 export function invalidateActiveAccountCache() {
   activeAccountCache = null;
+  activeAccountCacheExcludeDefault = null;
+}
+
+/**
+ * Creates a Google Drive RESUMABLE upload session and returns the unique
+ * session URL Google gives back. The browser then uploads the actual file
+ * bytes DIRECTLY to that URL in chunks — our server never touches the file
+ * data at all, which is what makes large video uploads possible despite
+ * Vercel's serverless request-size/memory/timeout limits (a few MB and a
+ * few seconds respectively) — those limits only apply to requests THIS
+ * server handles, not to the browser's direct connection to Google.
+ *
+ * The returned URL is safe to hand to the browser: it only permits
+ * completing this one specific upload into an already-designated file slot
+ * in our own Drive folder — it never exposes our OAuth client secret or
+ * refresh token, and can't be used for anything else.
+ */
+export async function createResumableUploadSession(
+  accountId: string,
+  fileName: string,
+  mimeType: string,
+  fileSizeBytes: number,
+  parentFolderId: string
+): Promise<string> {
+  const accessToken = await getDriveAccessToken(accountId);
+
+  const res = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': mimeType,
+        'X-Upload-Content-Length': String(fileSizeBytes),
+      },
+      body: JSON.stringify({ name: fileName, parents: [parentFolderId] }),
+    }
+  );
+
+  const sessionUrl = res.headers.get('Location');
+  if (!res.ok || !sessionUrl) {
+    const body = await res.text();
+    throw new Error(`Failed to create resumable upload session: ${body}`);
+  }
+  return sessionUrl;
 }
 
 /** True if a Drive API error response indicates the account is out of storage. */
