@@ -163,13 +163,14 @@ export interface DocMetadata {
   uploadedAt:   string | null;  // ISO string
   expiryDate:   string | null;  // ISO date string (YYYY-MM-DD), optional
   appointmentDateTime: string | null; // ISO datetime string, Appointment category only
-  viewURL:      string;
-  downloadURL:  string;
-  storagePath:  string;
+  viewURL:      string | null;
+  downloadURL:  string | null;
+  storagePath:  string | null;
   driveAccountId?: string; // which connected Google Drive account this file lives in ('default' if unset)
-  fileName:     string;
+  fileName:     string | null;
   mimeType:     string;
   size?:        string;
+  hasFile?:     boolean; // false for file-less appointment entries
 }
 
 export async function addDocMetadata(
@@ -197,6 +198,20 @@ export async function deleteDocMetadata(docId: string): Promise<void> {
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Delete failed' }));
     throw new Error(err.error || 'Delete failed');
+  }
+}
+
+// System Admin only — reassigns an already-uploaded document to a
+// different category, for correcting mis-filed documents after the fact.
+export async function updateDocCategory(docId: string, category: string): Promise<void> {
+  const res = await fetch('/api/family-docs', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ docId, category }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to update category' }));
+    throw new Error(err.error || 'Failed to update category');
   }
 }
 

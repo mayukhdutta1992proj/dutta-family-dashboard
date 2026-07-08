@@ -8,13 +8,18 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getDriveAccessToken, DEFAULT_ACCOUNT_ID } from '@/lib/googleDrive';
-import { isAuthenticatedRequest } from '@/lib/authGuard';
+import { isAuthenticatedRequest, getRequestPermissions } from '@/lib/authGuard';
+import { canDownload } from '@/lib/permissions';
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 
 export async function GET(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  const perms = await getRequestPermissions(request);
+  if (!perms || !canDownload(perms)) {
+    return NextResponse.json({ error: 'You do not have permission to download documents.' }, { status: 403 });
   }
   try {
     const fileId         = request.nextUrl.searchParams.get('fileId');

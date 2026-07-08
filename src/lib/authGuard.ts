@@ -85,6 +85,33 @@ async function getVerifiedMember(email: string): Promise<{ role: string; name: s
   }
 }
 
+/**
+ * Returns the effective permissions for the current request's member,
+ * for server-side enforcement in API routes. Admins (including the
+ * hardcoded System Admin) always get full permissions. Reads the member's
+ * stored permissions from Firestore, falling back to sensible defaults.
+ */
+export async function getRequestPermissions(request: NextRequest): Promise<import('./permissions').MemberPermissions | null> {
+  const { effectivePermissions } = await import('./permissions');
+  const identity = await resolveIdentity(request);
+  if (!identity) return null;
+
+  // Admins (System Admin sentinel included) → full access, no lookup needed.
+  if (identity.role === 'admin') return effectivePermissions('admin');
+
+  if (!identity.email) return effectivePermissions(identity.role);
+
+  try {
+    const db = getAdminDb();
+    const snap = await db.collection('authorised_users').doc(identity.email).get();
+    const stored = snap.exists ? (snap.data()!.permissions || {}) : {};
+    return effectivePermissions(identity.role, stored);
+  } catch (err) {
+    console.warn('[authGuard] permissions lookup failed, using defaults', err);
+    return effectivePermissions(identity.role);
+  }
+}
+
 /** Resolves the current request's verified identity, or null if not authenticated / no longer authorised / session expired. */
 async function resolveIdentity(request: NextRequest): Promise<SessionCookiePayload | null> {
   const adminCookie = request.cookies.get('dutta_admin_session');

@@ -13,7 +13,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { isAuthenticatedRequest } from '@/lib/authGuard';
+import { isAuthenticatedRequest, getRequestPermissions } from '@/lib/authGuard';
 
 const GEMINI_MODEL = 'gemini-2.5-flash';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
@@ -21,6 +21,10 @@ const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GE
 export async function POST(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  const perms = await getRequestPermissions(request);
+  if (!perms || !perms.travelAiChat) {
+    return NextResponse.json({ error: 'You do not have access to the AI travel assistant.' }, { status: 403 });
   }
   if (!process.env.GEMINI_API_KEY) {
     return NextResponse.json(

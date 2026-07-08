@@ -37,7 +37,10 @@ test.describe('Role-based access', () => {
     const res = await request.delete('/api/family-docs', {
       data: { docId: 'irrelevant-id-should-never-reach-firestore' },
     });
-    expect(res.status()).toBe(403); // uses isAdminRequest, which returns 403 for both unauthenticated and non-admin
+    // Now correctly distinguishes "not authenticated at all" (401) from
+    // "authenticated but lacks permission" (403) — previously both cases
+    // returned 403 uniformly via isAdminRequest.
+    expect(res.status()).toBe(401);
   });
 
   test('direct API call to remove a member without admin role is rejected', async ({ page }) => {

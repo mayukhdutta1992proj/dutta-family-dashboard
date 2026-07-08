@@ -11,7 +11,7 @@ test.describe('Members page', () => {
   const testEmail = `playwright.member.${Date.now()}@example.com`;
 
   test('adding a member with valid details succeeds', async ({ page }) => {
-    await page.getByText('+ Add New Member').click();
+    await page.getByText('+ Add member').click();
     await page.getByPlaceholder(/e\.g\. rina/i).fill('PlaywrightTemp');
     await page.getByPlaceholder(/rina@gmail\.com/i).fill(testEmail);
     await page.getByRole('button', { name: /^add member$/i }).click();
@@ -19,7 +19,7 @@ test.describe('Members page', () => {
   });
 
   test('adding a duplicate email is rejected', async ({ page }) => {
-    await page.getByText('+ Add New Member').click();
+    await page.getByText('+ Add member').click();
     await page.getByPlaceholder(/e\.g\. rina/i).fill('PlaywrightTemp2');
     await page.getByPlaceholder(/rina@gmail\.com/i).fill(testEmail); // same as above
     await page.getByRole('button', { name: /^add member$/i }).click();

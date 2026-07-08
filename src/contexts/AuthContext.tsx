@@ -16,8 +16,14 @@ export interface SessionUser {
   isAdminAccount?: boolean;
 }
 
+export interface UserPermissions {
+  docAccess: 'view' | 'edit' | 'full';
+  travelAiChat: boolean;
+}
+
 interface AuthContextType {
   user: SessionUser | null;
+  permissions: UserPermissions | null;
   loading: boolean;
   signOut: () => Promise<void>;
   setAdminSession: (session: SessionUser) => Promise<void>;
@@ -25,6 +31,7 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType>({
   user: null,
+  permissions: null,
   loading: true,
   signOut: async () => {},
   setAdminSession: async () => {},
@@ -48,6 +55,7 @@ const WHOAMI_CHECK_INTERVAL_MS = 60 * 1000; // check every 60 seconds while the 
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
+  const [permissions, setPermissions] = useState<UserPermissions | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -69,6 +77,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // shortening it, or removing the member entirely) result in a clean
   // redirect back to the login screen, rather than the dashboard silently
   // staying open while every action underneath it starts failing.
+  // It also refreshes the current user's permissions, so an admin changing
+  // someone's access propagates to their UI within ~a minute automatically.
   useEffect(() => {
     if (!user) return;
 
@@ -81,7 +91,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!res.ok) {
           sessionStorage.removeItem('adminSession');
           window.location.href = '/?reason=expired';
+          return;
         }
+        const data = await res.json();
+        if (data.permissions) setPermissions(data.permissions);
       } catch {
         // A network hiccup shouldn't log anyone out — only an explicit
         // "not valid" response from the server does that.
@@ -97,6 +110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     sessionStorage.removeItem('adminSession');
     await syncSessionCookie('logout');
     setUser(null);
+    setPermissions(null);
   };
 
   const setAdminSession = async (session: SessionUser) => {
@@ -110,7 +124,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, signOut, setAdminSession }}>
+    <AuthContext.Provider value={{ user, permissions, loading, signOut, setAdminSession }}>
       {children}
     </AuthContext.Provider>
   );

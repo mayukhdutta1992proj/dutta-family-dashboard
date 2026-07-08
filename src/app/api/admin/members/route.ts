@@ -19,6 +19,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
 import { isAdminRequest, isSystemAdminRequest } from '@/lib/authGuard';
+import { effectivePermissions, DocAccessLevel } from '@/lib/permissions';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DEFAULT_SESSION_HOURS = 24;
@@ -31,15 +32,31 @@ export async function GET(request: NextRequest) {
   try {
     const db = getAdminDb();
     const snap = await db.collection('authorised_users').orderBy('addedAt', 'asc').get();
-    const members = snap.docs.map((doc) => {
+    const members = await Promise.all(snap.docs.map(async (doc) => {
       const data = doc.data();
+
+      // Check whether this member is currently locked out from too many
+      // wrong OTP attempts — lets System Admin see and clear it manually
+      // instead of the member having to wait out the (short) auto-expiry.
+      let isLockedOut = false;
+      try {
+        const otpSnap = await db.collection('otp_codes').doc(doc.id).get();
+        if (otpSnap.exists && otpSnap.data()!.locked) {
+          isLockedOut = true;
+        }
+      } catch {
+        // Non-critical — just means the lockout badge won't show for this member
+      }
+
       return {
         id: doc.id,
         ...data,
         sessionDurationHours: typeof data.sessionDurationHours === 'number' ? data.sessionDurationHours : DEFAULT_SESSION_HOURS,
+        permissions: effectivePermissions(data.role, data.permissions || {}),
         addedAt: data.addedAt?.toDate?.().toISOString() || null,
+        isLockedOut,
       };
-    });
+    }));
     return NextResponse.json({ members });
   } catch (err: any) {
     console.error('[members GET Error]', err);
@@ -97,23 +114,21 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// PATCH — update a member's session duration (System Admin only)
+// PATCH — update a member's settings. Field-level gating:
+//   • sessionDurationHours → System Admin only (most sensitive)
+//   • permissions (docAccess, travelAiChat, ...) → any admin-role member
 export async function PATCH(request: NextRequest) {
-  if (!(await isSystemAdminRequest(request))) {
-    return NextResponse.json(
-      { error: 'Only the system Admin account can change session durations.' },
-      { status: 403 }
-    );
+  const isAdmin = await isAdminRequest(request);
+  if (!isAdmin) {
+    return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {
-    const { email, sessionDurationHours } = await request.json();
+    const body = await request.json();
+    const { email, sessionDurationHours, permissions, unlockOtp } = body;
     const normalisedEmail = (email || '').trim().toLowerCase();
 
     if (!normalisedEmail) {
       return NextResponse.json({ error: 'Email is required.' }, { status: 400 });
-    }
-    if (typeof sessionDurationHours !== 'number' || sessionDurationHours <= 0) {
-      return NextResponse.json({ error: 'Please provide a valid session duration in hours.' }, { status: 400 });
     }
 
     const db = getAdminDb();
@@ -123,11 +138,64 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Member not found.' }, { status: 404 });
     }
 
-    await ref.update({ sessionDurationHours });
+    let didUnlock = false;
+
+    // Unlock a member locked out from too many wrong OTP attempts — any
+    // admin can do this. Clears the lock and resets their attempt count,
+    // so their very next code entry gets a full fresh set of 3 tries,
+    // without waiting out the (normally short) auto-expiry.
+    if (unlockOtp) {
+      const otpRef = db.collection('otp_codes').doc(normalisedEmail);
+      const otpSnap = await otpRef.get();
+      if (otpSnap.exists) {
+        await otpRef.update({ attempts: 0, locked: false });
+      }
+      didUnlock = true;
+    }
+
+    const updates: Record<string, any> = {};
+
+    // Session duration — restricted to the hardcoded System Admin only.
+    if (sessionDurationHours !== undefined) {
+      if (!(await isSystemAdminRequest(request))) {
+        return NextResponse.json(
+          { error: 'Only the system Admin account can change session durations.' },
+          { status: 403 }
+        );
+      }
+      if (typeof sessionDurationHours !== 'number' || sessionDurationHours <= 0) {
+        return NextResponse.json({ error: 'Please provide a valid session duration in hours.' }, { status: 400 });
+      }
+      updates.sessionDurationHours = sessionDurationHours;
+    }
+
+    // Permissions — any admin can change these.
+    if (permissions !== undefined) {
+      const validLevels: DocAccessLevel[] = ['view', 'edit', 'full'];
+      const existing = snap.data()!.permissions || {};
+      const merged = { ...existing };
+      if (permissions.docAccess !== undefined) {
+        if (!validLevels.includes(permissions.docAccess)) {
+          return NextResponse.json({ error: 'Invalid document access level.' }, { status: 400 });
+        }
+        merged.docAccess = permissions.docAccess;
+      }
+      if (permissions.travelAiChat !== undefined) {
+        merged.travelAiChat = !!permissions.travelAiChat;
+      }
+      updates.permissions = merged;
+    }
+
+    if (Object.keys(updates).length === 0 && !didUnlock) {
+      return NextResponse.json({ error: 'Nothing to update.' }, { status: 400 });
+    }
+
+    if (Object.keys(updates).length > 0) {
+      await ref.update(updates);
+    }
 
     // Takes effect on the member's next request within a few minutes (the
-    // same short revocation cache used for removals) — not instantly to
-    // the millisecond, but no waiting for their session to naturally expire.
+    // same short revocation/permission cache), no forced logout needed.
     return NextResponse.json({ ok: true });
   } catch (err: any) {
     console.error('[members PATCH Error]', err);

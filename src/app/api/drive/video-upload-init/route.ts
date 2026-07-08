@@ -14,10 +14,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { isAuthenticatedRequest, getSessionUser } from '@/lib/authGuard';
+import { isAuthenticatedRequest, getSessionUser, getRequestPermissions } from '@/lib/authGuard';
 import { getDriveAccessToken, getActiveUploadAccountId, createResumableUploadSession } from '@/lib/googleDrive';
 import { getCategorySettings, getOrCreateFolder } from '@/lib/driveFolders';
 import { getAdminDb } from '@/lib/firebaseAdmin';
+import { canUpload } from '@/lib/permissions';
 
 const MAX_VIDEO_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB ceiling
 
@@ -37,6 +38,10 @@ async function getUploaderEmail(name: string): Promise<string | null> {
 export async function POST(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  const perms = await getRequestPermissions(request);
+  if (!perms || !canUpload(perms)) {
+    return NextResponse.json({ error: 'You do not have permission to upload documents.' }, { status: 403 });
   }
   try {
     const {

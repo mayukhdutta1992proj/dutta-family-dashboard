@@ -44,6 +44,18 @@ export async function POST(request: NextRequest) {
     const otpRef = db.collection('otp_codes').doc(normalisedEmail);
     const existing = await otpRef.get();
 
+    // Locked out from too many wrong codes — stays locked until an admin
+    // clears it (see /api/admin/members PATCH unlockOtp), not on a timer.
+    // Checked before the resend cooldown below, and checked here at all,
+    // because generating a new code uses .set() further down, which would
+    // otherwise silently overwrite (and clear) the lock.
+    if (existing.exists && existing.data()!.locked) {
+      return NextResponse.json(
+        { error: 'This account is locked due to too many incorrect codes. Please contact your family admin to unlock it.', locked: true },
+        { status: 423 }
+      );
+    }
+
     // Abuse guard — don't allow resending more than once every 30s
     if (existing.exists) {
       const data = existing.data()!;

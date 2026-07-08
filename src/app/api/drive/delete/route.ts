@@ -1,16 +1,21 @@
 // src/app/api/drive/delete/route.ts
 // Permanently deletes a file from Google Drive by its file ID.
-// Only reachable by admin (enforced at Firestore + app level).
+// Requires the "Full" document access level (admins always qualify).
 
 import { NextRequest, NextResponse } from 'next/server';
-import { isAdminRequest } from '@/lib/authGuard';
+import { isAuthenticatedRequest, getRequestPermissions } from '@/lib/authGuard';
 import { getDriveAccessToken, DEFAULT_ACCOUNT_ID } from '@/lib/googleDrive';
+import { canDelete } from '@/lib/permissions';
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 
 export async function DELETE(request: NextRequest) {
-  if (!(await isAdminRequest(request))) {
-    return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+  if (!(await isAuthenticatedRequest(request))) {
+    return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  const perms = await getRequestPermissions(request);
+  if (!perms || !canDelete(perms)) {
+    return NextResponse.json({ error: 'You do not have permission to delete documents.' }, { status: 403 });
   }
   try {
     const { fileId, driveAccountId } = await request.json();

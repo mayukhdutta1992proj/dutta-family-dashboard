@@ -8,12 +8,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionUser } from '@/lib/authGuard';
+import { getSessionUser, getRequestPermissions } from '@/lib/authGuard';
 
 export async function GET(request: NextRequest) {
   const user = await getSessionUser(request);
   if (!user) {
     return NextResponse.json({ valid: false }, { status: 401 });
   }
-  return NextResponse.json({ valid: true, user });
+  const permissions = await getRequestPermissions(request);
+  return NextResponse.json({ valid: true, user, permissions });
 }

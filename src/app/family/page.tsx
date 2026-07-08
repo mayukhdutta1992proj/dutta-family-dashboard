@@ -10,7 +10,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useVideoUpload } from '@/contexts/VideoUploadContext';
 import {
   subscribeToFamilyDocs,
+  addDocMetadata,
   deleteDocMetadata,
+  updateDocCategory,
   DocMetadata,
 } from '@/lib/firestore';
 import {
@@ -18,8 +20,13 @@ import {
 } from '@/lib/storageService';
 import { getCategoryBadgeClass, CATEGORY_COLOR_KEYS } from '@/lib/categoryColors';
 import { guessExpiryDateFromPdf } from '@/lib/pdfDateExtractor';
+import ImageEditor from '@/components/family/ImageEditor';
+import { convertImageToPdf } from '@/lib/imageToPdf';
 import toast from 'react-hot-toast';
 import { format } from 'date-fns';
+
+const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const isImageFile = (file: File) => IMAGE_MIME_TYPES.includes(file.type);
 
 interface Category {
   id: string;
@@ -33,17 +40,46 @@ interface Category {
 const inrFmt = (n: number) =>
   (n / (1024 * 1024)).toFixed(1) + ' MB';
 
+// A small, unambiguous file-format badge based on the ACTUAL uploaded
+// file (mimeType, falling back to the file extension) — separate from the
+// category icon, since category describes content ("Insurance",
+// "Mediclaim") while this describes format. Colored like familiar app
+// iconography (red PDF, blue Word, green Excel, orange PowerPoint) so it
+// reads correctly at a glance instead of relying on an ambiguous emoji.
+function fileTypeBadge(mimeType?: string, fileName?: string | null): { label: string; className: string } | null {
+  const ext = (fileName || '').split('.').pop()?.toLowerCase() || '';
+  const type = mimeType || '';
+
+  if (type === 'application/pdf' || ext === 'pdf') return { label: 'PDF', className: 'bg-red-500 text-white' };
+  if (type.includes('wordprocessingml') || ext === 'docx' || ext === 'doc') return { label: 'DOC', className: 'bg-blue-600 text-white' };
+  if (type.includes('spreadsheetml') || type === 'application/vnd.ms-excel' || ext === 'xlsx' || ext === 'xls') return { label: 'XLS', className: 'bg-emerald-600 text-white' };
+  if (type.includes('presentationml') || type === 'application/vnd.ms-powerpoint' || ext === 'pptx' || ext === 'ppt') return { label: 'PPT', className: 'bg-orange-500 text-white' };
+  if (type.startsWith('video/') || ['mp4', 'mov', 'webm'].includes(ext)) return { label: 'VIDEO', className: 'bg-purple-600 text-white' };
+  if (type.startsWith('image/') || ['jpg', 'jpeg', 'png', 'webp'].includes(ext)) return { label: 'IMG', className: 'bg-pink-500 text-white' };
+  return null;
+}
+
 function DocCard({
   doc,
   isAdmin,
+  isSystemAdmin,
+  canDownload,
+  canDelete,
   categories,
   onDelete,
+  onCategoryChange,
 }: {
   doc: DocMetadata;
   isAdmin: boolean;
+  isSystemAdmin: boolean;
+  canDownload: boolean;
+  canDelete: boolean;
   categories: Category[];
   onDelete: (doc: DocMetadata) => void;
+  onCategoryChange: (doc: DocMetadata, newCategory: string) => Promise<void>;
 }) {
+  const [editingCategory, setEditingCategory] = useState(false);
+  const [savingCategory, setSavingCategory] = useState(false);
   const cat = categories.find((c) => c.name === doc.category);
   const uploadedAt = doc.uploadedAt
     ? format(new Date(doc.uploadedAt), 'dd MMM yyyy, hh:mm a')
@@ -75,12 +111,71 @@ function DocCard({
     <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-5 hover:shadow-card-hover transition-shadow">
       <div className="flex items-start justify-between mb-3">
         <div className="flex items-center gap-2">
-          <span className="text-2xl">{cat?.icon || '📄'}</span>
-          <div>
-            <h3 className="font-display font-bold text-navy-700 text-sm leading-tight">{doc.docName}</h3>
-            <span className={`text-xs px-2 py-0.5 rounded-full font-body font-medium ${getCategoryBadgeClass(cat?.color || 'gray')}`}>
-              {doc.category}
+          {doc.appointmentDateTime ? (
+            // Dynamic date badge showing the ACTUAL appointment day — the
+            // plain 📅 emoji always renders a fixed date (e.g. the 17th on
+            // Apple devices) regardless of the real appointment, which is
+            // misleading. This little tile shows the true day + month.
+            <div className="w-10 h-10 rounded-lg overflow-hidden border border-gray-200 shrink-0 flex flex-col items-center justify-center bg-white">
+              <div className="w-full bg-purple-500 text-white text-[8px] font-bold text-center leading-tight py-0.5 uppercase">
+                {format(new Date(doc.appointmentDateTime), 'MMM')}
+              </div>
+              <div className="text-navy-700 text-sm font-bold leading-tight">
+                {format(new Date(doc.appointmentDateTime), 'd')}
+              </div>
+            </div>
+          ) : (
+            <span className="relative shrink-0">
+              <span className="text-2xl">{cat?.icon || '📄'}</span>
+              {(() => {
+                const badge = doc.hasFile !== false ? fileTypeBadge(doc.mimeType, doc.fileName) : null;
+                return badge && (
+                  <span className={`absolute -bottom-1 -right-2 text-[8px] font-bold px-1 py-0.5 rounded leading-none ${badge.className}`}>
+                    {badge.label}
+                  </span>
+                );
+              })()}
             </span>
+          )}
+          <div className="min-w-0">
+            <h3 className="font-display font-bold text-navy-700 text-sm leading-tight">{doc.docName}</h3>
+            {editingCategory ? (
+              <div className="flex items-center gap-1 mt-1">
+                <select
+                  defaultValue={doc.category}
+                  disabled={savingCategory}
+                  autoFocus
+                  onChange={async (e) => {
+                    const newCat = e.target.value;
+                    if (newCat === doc.category) { setEditingCategory(false); return; }
+                    setSavingCategory(true);
+                    await onCategoryChange(doc, newCat);
+                    setSavingCategory(false);
+                    setEditingCategory(false);
+                  }}
+                  onBlur={() => setEditingCategory(false)}
+                  className="text-xs px-2 py-1 rounded-lg border border-navy-300 font-body outline-none"
+                >
+                  {categories.map(c => <option key={c.id} value={c.name}>{c.icon} {c.name}</option>)}
+                </select>
+                {savingCategory && <span className="text-[10px] text-gray-400 font-body">saving…</span>}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <span className={`text-xs px-2 py-0.5 rounded-full font-body font-medium ${getCategoryBadgeClass(cat?.color || 'gray')}`}>
+                  {doc.category}
+                </span>
+                {isSystemAdmin && (
+                  <button
+                    onClick={() => setEditingCategory(true)}
+                    className="text-gray-300 hover:text-navy-500 text-xs"
+                    title="Change category (System Admin)"
+                  >
+                    ✏️
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -101,25 +196,33 @@ function DocCard({
         <div className="flex gap-2"><span>📅</span><span className="text-gray-600">{uploadedAt}</span></div>
         <div className="flex gap-2"><span>👤</span><span className="text-gray-600">{doc.uploadedBy}</span></div>
         <div className="flex gap-2"><span>👥</span><span className="text-gray-600">Related to {doc.relatedTo}</span></div>
-        <div className="flex gap-2"><span>📁</span><span className="text-gray-500 truncate">{doc.fileName}</span></div>
+        {doc.fileName && <div className="flex gap-2"><span>📁</span><span className="text-gray-500 truncate">{doc.fileName}</span></div>}
       </div>
 
       <div className="flex gap-2 flex-wrap">
-        <a
-          href={`https://drive.google.com/file/d/${doc.storagePath}/view`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-700 text-white hover:bg-navy-900 transition-colors"
-        >
-          👁 View
-        </a>
-        <a
-          href={`/api/drive/download?fileId=${doc.storagePath}&filename=${encodeURIComponent(doc.fileName)}&driveAccountId=${doc.driveAccountId || 'default'}`}
-          className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-50 text-navy-700 border border-navy-200 hover:bg-navy-100 transition-colors"
-        >
-          ⬇ Download
-        </a>
-        {isAdmin && (
+        {doc.storagePath ? (
+          <>
+            <a
+              href={`https://drive.google.com/file/d/${doc.storagePath}/view`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-700 text-white hover:bg-navy-900 transition-colors"
+            >
+              👁 View
+            </a>
+            {canDownload && (
+              <a
+                href={`/api/drive/download?fileId=${doc.storagePath}&filename=${encodeURIComponent(doc.fileName || 'download')}&driveAccountId=${doc.driveAccountId || 'default'}`}
+                className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-50 text-navy-700 border border-navy-200 hover:bg-navy-100 transition-colors"
+              >
+                ⬇ Download
+              </a>
+            )}
+          </>
+        ) : (
+          <span className="flex-1 text-center py-2 text-xs font-body text-gray-400 italic">📅 Appointment — no file attached</span>
+        )}
+        {canDelete && (
           <button
             onClick={() => onDelete(doc)}
             className="py-2 px-3 text-xs font-semibold font-body rounded-xl bg-red-50 text-red-500 border border-red-200 hover:bg-red-100 transition-colors"
@@ -133,7 +236,10 @@ function DocCard({
 }
 
 export default function FamilyPage() {
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
+  const canUpload = user?.role === 'admin' || permissions?.docAccess === 'edit' || permissions?.docAccess === 'full';
+  const canDelete = user?.role === 'admin' || permissions?.docAccess === 'full';
+  const canDownload = user?.role === 'admin' || permissions?.docAccess === 'edit' || permissions?.docAccess === 'full';
   const { uploads: videoUploads, startUpload: startVideoUpload } = useVideoUpload();
   // Most recent upload that's still in progress — mirrors the old
   // single-file inline progress bar, even though multiple uploads could
@@ -145,8 +251,10 @@ export default function FamilyPage() {
   const [docName, setDocName]             = useState('');
   const [categories, setCategories]       = useState<Category[]>([]);
   const [category, setCategory]           = useState<string>('');
-  const [relatedTo, setRelatedTo]         = useState('All');
+  const [relatedTo, setRelatedTo]         = useState('');
   const [selectedFile, setSelectedFile]   = useState<File | null>(null);
+  const [showImageEditor, setShowImageEditor] = useState(false);
+  const [convertingToPdf, setConvertingToPdf] = useState(false);
   const [expiryDate, setExpiryDate]       = useState('');
   const [appointmentDateTime, setAppointmentDateTime] = useState('');
   const [scanningPdf, setScanningPdf]     = useState(false);
@@ -164,6 +272,7 @@ export default function FamilyPage() {
   const [loadingDriveAccounts, setLoadingDriveAccounts] = useState(false);
   const [newCatName, setNewCatName]       = useState('');
   const [newCatIcon, setNewCatIcon]       = useState('📄');
+  const [suggestingIcon, setSuggestingIcon] = useState(false);
   const [newCatColor, setNewCatColor]     = useState('gray');
   const [newCatExcludeDefault, setNewCatExcludeDefault] = useState(false);
   const [addingCat, setAddingCat]         = useState(false);
@@ -176,9 +285,10 @@ export default function FamilyPage() {
       const data = await res.json();
       if (res.ok) {
         setCategories(data.categories || []);
-        if (data.categories?.length && !category) {
-          setCategory(data.categories[0].name);
-        }
+        // Intentionally do NOT auto-select a category — it stays blank so
+        // the person must consciously pick the right one, preventing
+        // documents from being silently mis-filed under whatever happened
+        // to be first in the list.
       }
     } catch {
       toast.error('Failed to load categories.');
@@ -274,6 +384,26 @@ export default function FamilyPage() {
     if (status) window.history.replaceState({}, '', '/family');
   }, []);
 
+  const handleSuggestIcon = async () => {
+    if (!newCatName.trim()) return;
+    setSuggestingIcon(true);
+    try {
+      const res = await fetch('/api/admin/categories/suggest-icon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newCatName.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) { toast.error(data.error || 'Could not get a suggestion.'); return; }
+      setNewCatIcon(data.icon);
+      if (data.fallback) toast('Used a default icon — feel free to type your own.', { icon: 'ℹ️' });
+    } catch {
+      toast.error('Could not get a suggestion. Try again or type your own.');
+    } finally {
+      setSuggestingIcon(false);
+    }
+  };
+
   const handleAddCategory = async () => {
     if (!newCatName.trim()) { toast.error('Please enter a category name.'); return; }
     setAddingCat(true);
@@ -345,6 +475,7 @@ export default function FamilyPage() {
       }
 
       setSelectedFile(file);
+      setShowImageEditor(false);
       if (!docName) setDocName(file.name.replace(/\.[^/.]+$/, ''));
       // Clear any stale validation errors from a previous failed submit
       // attempt — selecting a file (and auto-filling the name from it)
@@ -403,10 +534,36 @@ export default function FamilyPage() {
   const handleUpload = async () => {
     const errs: Record<string, string> = {};
     if (!docName.trim()) errs.docName = 'Document name is required.';
-    if (!selectedFile)   errs.file    = 'Please select a file.';
+    if (!category)       errs.category = 'Please select a category.';
+    if (!relatedTo)      errs.relatedTo = 'Please select who this is related to.';
+    // A file is required for everything EXCEPT an appointment, which can be
+    // a pure calendar entry (date/time + who) with no document attached.
+    if (!selectedFile && !isAppointmentCategory) errs.file = 'Please select a file.';
     if (isAppointmentCategory && !appointmentDateTime) errs.appointmentDateTime = 'Appointment date & time is required.';
     if (Object.keys(errs).length) { setFormErrors(errs); return; }
     setFormErrors({});
+
+    // File-less appointment → write the calendar record directly, skipping
+    // the whole file-upload pipeline (there's nothing to upload). The
+    // server still sends the same appointment confirmation email.
+    if (isAppointmentCategory && !selectedFile) {
+      try {
+        await addDocMetadata({
+          docName, category, relatedTo,
+          uploadedBy: user?.name || 'Unknown',
+          expiryDate: null,
+          appointmentDateTime,
+          viewURL: null, downloadURL: null, storagePath: null,
+          fileName: null, mimeType: '', size: '', driveAccountId: 'default',
+        });
+        toast.success(`Appointment "${docName}" saved. Confirmation sent.`);
+        setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFile(null); setShowImageEditor(false);
+        setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
+      } catch (err: any) {
+        toast.error(err.message || 'Failed to save appointment.');
+      }
+      return;
+    }
 
     startVideoUpload({
       file: selectedFile!,
@@ -417,20 +574,75 @@ export default function FamilyPage() {
       appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
     });
     toast.success(`"${docName}" upload started — tracked at the bottom of your screen.`);
-    setDocName(''); setCategory(categories[0]?.name || ''); setRelatedTo('All'); setSelectedFile(null);
+    setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFile(null); setShowImageEditor(false);
     setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
   };
 
+  // Converts the selected image to a single-page PDF entirely in the
+  // browser (no server round-trip for the conversion itself), then
+  // uploads the resulting PDF through the exact same chunked pipeline as
+  // everything else — so it appears, gets notified, and is stored exactly
+  // like any other PDF document.
+  const handleConvertToPdfUpload = async () => {
+    if (!selectedFile || !isImageFile(selectedFile)) return;
+    const errs: Record<string, string> = {};
+    if (!docName.trim()) errs.docName = 'Document name is required.';
+    if (!category)       errs.category = 'Please select a category.';
+    if (!relatedTo)       errs.relatedTo = 'Please select who this is related to.';
+    if (isAppointmentCategory && !appointmentDateTime) errs.appointmentDateTime = 'Appointment date & time is required.';
+    if (Object.keys(errs).length) { setFormErrors(errs); return; }
+    setFormErrors({});
+
+    setConvertingToPdf(true);
+    try {
+      const pdfFile = await convertImageToPdf(selectedFile);
+      startVideoUpload({
+        file: pdfFile,
+        docName,
+        category,
+        relatedTo,
+        expiryDate: expiryDate || null,
+        appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
+      });
+      toast.success(`"${docName}" converted to PDF — upload started, tracked at the bottom of your screen.`);
+      setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFile(null); setShowImageEditor(false);
+      setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to convert image to PDF.');
+    } finally {
+      setConvertingToPdf(false);
+    }
+  };
+
   const handleDelete = async (doc: DocMetadata) => {
-    if (user?.role !== 'admin') { toast.error('Only Admin can delete documents.'); return; }
+    if (!canDelete) { toast.error('You do not have permission to delete documents.'); return; }
     if (!confirm(`Delete "${doc.docName}"? This cannot be undone.`)) return;
+
+    // Optimistic removal — the document list only refreshes every 8s via
+    // polling (see subscribeToFamilyDocs), so without this, a successful
+    // delete could sit on screen for up to 8 more seconds, easily
+    // mistaken for "delete isn't working". Rolled back below on failure.
+    const previousDocs = docs;
+    setDocs((prev) => prev.filter((d) => d.id !== doc.id));
+
     try {
       // Delete from Storage first, then Firestore metadata
       if (doc.storagePath) await deleteFamilyDoc(doc.storagePath, doc.driveAccountId);
       await deleteDocMetadata(doc.id!);
       toast.success(`"${doc.docName}" deleted.`);
     } catch (err: any) {
+      setDocs(previousDocs); // roll back — it didn't actually delete
       toast.error(err.message || 'Delete failed.');
+    }
+  };
+
+  // System Admin only — corrects a document filed under the wrong category
+  const handleCategoryChange = async (doc: DocMetadata, newCategory: string) => {
+    try {
+      await updateDocCategory(doc.id!, newCategory);
+      toast.success(`"${doc.docName}" moved to ${newCategory}.`);
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to change category.');
     }
   };
 
@@ -453,7 +665,8 @@ export default function FamilyPage() {
           </p>
         </div>
 
-        {/* Upload panel */}
+        {/* Upload panel — hidden for view-only members */}
+        {canUpload && (
         <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-5">
           <h2 className="font-display font-bold text-navy-700 text-base mb-4">📤 Upload Document</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
@@ -468,19 +681,25 @@ export default function FamilyPage() {
               {formErrors.docName && <p className="text-red-500 text-xs mt-1">⚠️ {formErrors.docName}</p>}
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1 font-body">Category</label>
-              <select value={category} onChange={(e) => setCategory(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-gray-200 focus:border-navy-500 outline-none text-sm font-body">
+              <label className="block text-xs font-medium text-gray-700 mb-1 font-body">Category <span className="text-red-400">*</span></label>
+              <select value={category} onChange={(e) => { setCategory(e.target.value); setFormErrors(f => ({...f, category:''})); }}
+                className={`w-full px-3 py-2 rounded-xl border text-sm font-body outline-none transition-all
+                  ${formErrors.category ? 'border-red-400 bg-red-50' : 'border-gray-200 focus:border-navy-500'}`}>
+                <option value="" disabled>— Select a category —</option>
                 {categories.map(c => <option key={c.id} value={c.name}>{c.icon} {c.name}</option>)}
               </select>
+              {formErrors.category && <p className="text-red-500 text-xs mt-1">⚠️ {formErrors.category}</p>}
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1 font-body">Related To</label>
-              <select value={relatedTo} onChange={(e) => setRelatedTo(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-gray-200 focus:border-navy-500 outline-none text-sm font-body">
-                {memberNames.map(m => <option key={m} value={m}>{m}</option>)}
+              <label className="block text-xs font-medium text-gray-700 mb-1 font-body">Related To <span className="text-red-400">*</span></label>
+              <select value={relatedTo} onChange={(e) => { setRelatedTo(e.target.value); setFormErrors(f => ({...f, relatedTo:''})); }}
+                className={`w-full px-3 py-2 rounded-xl border text-sm font-body outline-none transition-all
+                  ${formErrors.relatedTo ? 'border-red-400 bg-red-50' : 'border-gray-200 focus:border-navy-500'}`}>
+                <option value="" disabled>— Select —</option>
                 <option value="All">All</option>
+                {memberNames.map(m => <option key={m} value={m}>{m}</option>)}
               </select>
+              {formErrors.relatedTo && <p className="text-red-500 text-xs mt-1">⚠️ {formErrors.relatedTo}</p>}
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-700 mb-1 font-body">Uploaded By</label>
@@ -547,11 +766,34 @@ export default function FamilyPage() {
                 <p className="font-body text-sm text-gray-600">
                   {isDragActive ? 'Drop your file here…' : 'Drag & drop, or click to browse'}
                 </p>
-                <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, WEBM · Max 10 GB</p>
+                {isAppointmentCategory ? (
+                  <p className="text-xs text-emerald-600 font-body">📅 Optional for appointments — you can save just the date & time, with no file.</p>
+                ) : (
+                  <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, WEBM · Max 10 GB</p>
+                )}
               </div>
             )}
           </div>
           {formErrors.file && <p className="text-red-500 text-xs mb-2">⚠️ {formErrors.file}</p>}
+
+          {/* Crop & resize — only offered for image files */}
+          {selectedFile && isImageFile(selectedFile) && !showImageEditor && (
+            <button
+              onClick={() => setShowImageEditor(true)}
+              className="mb-3 text-xs font-semibold font-body text-navy-600 hover:text-navy-800 flex items-center gap-1"
+            >
+              ✂️ Crop / resize this image
+            </button>
+          )}
+          {selectedFile && showImageEditor && (
+            <div className="mb-3">
+              <ImageEditor
+                file={selectedFile}
+                onApply={(edited) => { setSelectedFile(edited); setShowImageEditor(false); toast.success('Image updated.'); }}
+                onCancel={() => setShowImageEditor(false)}
+              />
+            </div>
+          )}
 
           {/* Same inline progress bar look as before — now driven by the
               chunked upload Context instead of blocking, synchronous
@@ -572,11 +814,20 @@ export default function FamilyPage() {
             </div>
           )}
 
-          <button onClick={handleUpload}
-            className="w-full py-2.5 bg-navy-700 text-white rounded-xl font-semibold font-body hover:bg-navy-900 transition-all disabled:opacity-50 text-sm">
-            ⬆️ Upload to Google Drive
-          </button>
+          <div className="flex gap-2">
+            <button onClick={handleUpload}
+              className="flex-1 py-2.5 bg-navy-700 text-white rounded-xl font-semibold font-body hover:bg-navy-900 transition-all disabled:opacity-50 text-sm">
+              ⬆️ Upload to Google Drive
+            </button>
+            {selectedFile && isImageFile(selectedFile) && (
+              <button onClick={handleConvertToPdfUpload} disabled={convertingToPdf}
+                className="flex-1 py-2.5 bg-white text-navy-700 border-2 border-navy-700 rounded-xl font-semibold font-body hover:bg-navy-50 transition-all disabled:opacity-50 text-sm">
+                {convertingToPdf ? '⏳ Converting…' : '📄 Convert to PDF & Upload'}
+              </button>
+            )}
+          </div>
         </div>
+        )}
 
         {/* Filter bar */}
         <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-3">
@@ -646,17 +897,31 @@ export default function FamilyPage() {
               <p className="text-xs font-medium text-gray-700 mb-2 font-body">Add New Category</p>
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                 <input type="text" value={newCatName} onChange={(e) => setNewCatName(e.target.value)}
-                  placeholder="e.g. School Records"
+                  placeholder="e.g. Passport"
                   className="sm:col-span-2 px-3 py-2 rounded-xl border border-gray-200 text-sm font-body outline-none focus:border-navy-500" />
-                <input type="text" value={newCatIcon} onChange={(e) => setNewCatIcon(e.target.value)}
-                  placeholder="📄"
-                  maxLength={4}
-                  className="px-3 py-2 rounded-xl border border-gray-200 text-sm font-body outline-none focus:border-navy-500 text-center" />
+                <div className="flex gap-1">
+                  <input type="text" value={newCatIcon} onChange={(e) => setNewCatIcon(e.target.value)}
+                    placeholder="📄"
+                    maxLength={4}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm font-body outline-none focus:border-navy-500 text-center" />
+                  <button
+                    type="button"
+                    onClick={handleSuggestIcon}
+                    disabled={suggestingIcon || !newCatName.trim()}
+                    title="Suggest an icon with AI, based on the category name"
+                    className="px-2.5 rounded-xl border border-navy-200 text-navy-600 hover:bg-navy-50 transition-colors disabled:opacity-40 shrink-0 text-sm"
+                  >
+                    {suggestingIcon ? '…' : '✨'}
+                  </button>
+                </div>
                 <select value={newCatColor} onChange={(e) => setNewCatColor(e.target.value)}
                   className="px-3 py-2 rounded-xl border border-gray-200 text-sm font-body outline-none">
                   {CATEGORY_COLOR_KEYS.map(k => <option key={k} value={k}>{k}</option>)}
                 </select>
               </div>
+              <p className="text-[11px] text-gray-400 font-body mt-1">
+                Type a name, then tap ✨ for an AI-suggested icon — e.g. "Passport" → 🛂 instead of a generic page icon.
+              </p>
               <label className="flex items-center gap-2 mt-2.5 cursor-pointer">
                 <input type="checkbox" checked={newCatExcludeDefault} onChange={(e) => setNewCatExcludeDefault(e.target.checked)}
                   className="rounded border-gray-300" />
@@ -790,7 +1055,7 @@ export default function FamilyPage() {
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredDocs.map(doc => (
-                <DocCard key={doc.id} doc={doc} isAdmin={user?.role === 'admin'} categories={categories} onDelete={handleDelete} />
+                <DocCard key={doc.id} doc={doc} isAdmin={user?.role === 'admin'} isSystemAdmin={user?.name === 'Admin' && user?.role === 'admin'} canDownload={canDownload} canDelete={canDelete} categories={categories} onDelete={handleDelete} onCategoryChange={handleCategoryChange} />
               ))}
             </div>
           </div>

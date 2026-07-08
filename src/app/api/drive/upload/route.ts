@@ -16,7 +16,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { isAuthenticatedRequest } from '@/lib/authGuard';
+import { isAuthenticatedRequest, getRequestPermissions } from '@/lib/authGuard';
+import { canUpload } from '@/lib/permissions';
 import { getDriveAccessToken, getActiveUploadAccountId, invalidateActiveAccountCache, isStorageQuotaError } from '@/lib/googleDrive';
 import { getCategorySettings, getOrCreateFolder } from '@/lib/driveFolders';
 
@@ -83,6 +84,10 @@ async function attemptUpload(accountId: string, file: File, category: string, fi
 export async function POST(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  const perms = await getRequestPermissions(request);
+  if (!perms || !canUpload(perms)) {
+    return NextResponse.json({ error: 'You do not have permission to upload documents.' }, { status: 403 });
   }
   try {
     const formData = await request.formData();

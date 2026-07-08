@@ -9,7 +9,6 @@ import toast from 'react-hot-toast';
 type LoginTab = 'otp' | 'admin';
 type OtpStep = 'email' | 'code';
 
-const OTP_LOCK_KEY = 'otp_lock_until';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -41,8 +40,7 @@ export default function LoginPage() {
   const [otpCode, setOtpCode] = useState('');
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
-  const [lockedUntil, setLockedUntil] = useState<number | null>(null);
-  const [lockCountdown, setLockCountdown] = useState(0);
+  const [isLocked, setIsLocked] = useState(false);
 
   // Admin flow
   const [adminUser, setAdminUser] = useState('');
@@ -59,32 +57,9 @@ export default function LoginPage() {
     setSigningOut(false);
   };
 
-  // Lock countdown timer
-  useEffect(() => {
-    if (!lockedUntil) return;
-    const interval = setInterval(() => {
-      const remaining = Math.ceil((lockedUntil - Date.now()) / 1000);
-      if (remaining <= 0) {
-        setLockedUntil(null);
-        setLockCountdown(0);
-        localStorage.removeItem(OTP_LOCK_KEY);
-        clearInterval(interval);
-      } else {
-        setLockCountdown(remaining);
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [lockedUntil]);
-
-  // Check existing lock on mount
-  useEffect(() => {
-    const lockUntil = localStorage.getItem(OTP_LOCK_KEY);
-    if (lockUntil) {
-      const until = parseInt(lockUntil, 10);
-      if (until > Date.now()) setLockedUntil(until);
-      else localStorage.removeItem(OTP_LOCK_KEY);
-    }
-  }, []);
+  // Lockout is now persistent (no auto-expiry timer) and purely
+  // server-authoritative — server responses (send-otp / verify-otp) set
+  // isLocked directly, with no localStorage or countdown to maintain.
 
   const validateEmail = (e: string) => {
     if (!e) return 'Please enter your email address.';
@@ -99,8 +74,8 @@ export default function LoginPage() {
     const err = validateEmail(normalisedEmail);
     if (err) { setErrors({ email: err }); return; }
     setErrors({});
-    if (lockedUntil && lockedUntil > Date.now()) {
-      toast.error(`Account locked. Try again in ${lockCountdown}s.`); return;
+    if (isLocked) {
+      toast.error('This account is locked. Please contact your family admin to unlock it.'); return;
     }
     setSending(true);
     try {
@@ -111,6 +86,7 @@ export default function LoginPage() {
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.locked) setIsLocked(true);
         toast.error(data.error || 'Failed to send code. Please try again.');
         return;
       }
@@ -139,9 +115,8 @@ export default function LoginPage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        if (data.lockedUntil) {
-          setLockedUntil(data.lockedUntil);
-          localStorage.setItem(OTP_LOCK_KEY, data.lockedUntil.toString());
+        if (data.locked) {
+          setIsLocked(true);
           setOtpStep('email');
         }
         setErrors({ otp: data.error });
@@ -296,19 +271,19 @@ export default function LoginPage() {
                       onChange={(e) => { setEmail(e.target.value); setErrors({}); }}
                       onKeyDown={(e) => e.key === 'Enter' && sendOTP()}
                       placeholder="your@gmail.com"
-                      disabled={!!lockedUntil}
+                      disabled={isLocked}
                       className={`w-full px-4 py-3 rounded-xl border text-sm font-body outline-none transition-all
                         ${errors.email ? 'border-red-400 bg-red-50' : 'border-gray-200 focus:border-blue-400 focus:ring-2 focus:ring-blue-100'}
-                        ${lockedUntil ? 'bg-gray-100 cursor-not-allowed' : ''}`}
+                        ${isLocked ? 'bg-gray-100 cursor-not-allowed' : ''}`}
                     />
                     {errors.email && <p className="text-red-500 text-xs mt-1.5">⚠️ {errors.email}</p>}
                   </div>
-                  {lockedUntil && (
+                  {isLocked && (
                     <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm text-red-600 font-body">
-                      🔒 Too many attempts. Try again in <strong>{lockCountdown}s</strong>
+                      🔒 Too many attempts. This account is locked — please contact your family admin to unlock it.
                     </div>
                   )}
-                  <button onClick={sendOTP} disabled={sending || !!lockedUntil}
+                  <button onClick={sendOTP} disabled={sending || isLocked}
                     className="w-full py-3.5 rounded-xl font-semibold font-body text-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                     style={{ background: '#1A2B4A' }}>
                     {sending ? 'Sending…' : 'Send Code →'}

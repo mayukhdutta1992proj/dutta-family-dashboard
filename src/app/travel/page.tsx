@@ -39,7 +39,8 @@ const MILESTONES = [
 ];
 
 export default function TravelPage() {
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
+  const canUseTravelAi = user?.role === 'admin' || permissions?.travelAiChat !== false;
   const NOW = new Date();
   const currentYear = NOW.getFullYear();
 
@@ -571,7 +572,9 @@ export default function TravelPage() {
               </div>
             )}
 
-            {/* AI Trip Assistant — free tier, text-based suggestions only (no live prices) */}
+            {/* AI Trip Assistant — free tier, text-based suggestions only (no live prices).
+                Hidden for members whose AI travel access has been turned off in Access Control. */}
+            {canUseTravelAi && (
             <div className="border-t border-gray-100 pt-4">
               <h3 className="font-display font-semibold text-navy-700 mb-1 text-sm">
                 🤖 AI Trip Assistant
@@ -602,6 +605,7 @@ export default function TravelPage() {
                 </button>
               </div>
             </div>
+            )}
           </div>
 
           {/* Lock overlay for non-admins with no budget yet */}

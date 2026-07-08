@@ -23,8 +23,10 @@ test.describe('Family page', () => {
     await select.selectOption({ label: appointmentOption! });
     await expect(page.getByText(/appointment date.*time/i).first()).toBeVisible();
 
-    // other categories should NOT show it
-    await select.selectOption({ index: 0 });
+    // other categories should NOT show it — select any real category
+    // other than Appointment (index 0 is now the disabled blank placeholder)
+    const otherOption = options.find((o) => o !== appointmentOption && o.trim() !== '');
+    await select.selectOption({ label: otherOption! });
     await expect(page.getByText(/appointment date.*time/i).first()).not.toBeVisible();
   });
 
@@ -32,11 +34,18 @@ test.describe('Family page', () => {
     const docName = `Playwright Test Doc ${Date.now()}`;
     await page.getByPlaceholder(/mayukh health insurance/i).fill(docName);
 
+    // Category and Related To are both required with no default selection
+    // (deliberately, to prevent documents being silently mis-filed) — must
+    // pick a real option for each before upload will proceed.
+    const selects = page.locator('select');
+    await selects.nth(0).selectOption({ index: 1 }); // Category — first real option
+    await selects.nth(1).selectOption({ label: 'All' }); // Related To
+
     const fileInput = page.locator('input[type="file"]');
     await fileInput.setInputFiles(path.join(__dirname, '../fixtures/sample.pdf'));
 
-    await page.getByRole('button', { name: /upload/i }).click();
-    await expect(page.getByText(docName)).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: /^upload to google drive$/i }).click();
+    await expect(page.getByText(docName)).toBeVisible({ timeout: 20_000 });
   });
 
   test('delete button is shown to an admin session', async ({ page }) => {

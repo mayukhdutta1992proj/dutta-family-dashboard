@@ -7,7 +7,8 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { isAuthenticatedRequest, isAdminRequest, getSessionUser } from '@/lib/authGuard';
+import { isAuthenticatedRequest, getSessionUser, getRequestPermissions, isSystemAdminRequest } from '@/lib/authGuard';
+import { canUpload, canDelete } from '@/lib/permissions';
 import { sendEmail, emailWrapper } from '@/lib/email';
 import { getAppointmentRecipients, appointmentConfirmationEmail } from '@/lib/appointmentNotify';
 import { notifyFamilyOfUpload } from '@/lib/documentNotify';
@@ -38,11 +39,25 @@ export async function POST(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
+  const postPerms = await getRequestPermissions(request);
+  if (!postPerms || !canUpload(postPerms)) {
+    return NextResponse.json({ error: 'You do not have permission to add documents.' }, { status: 403 });
+  }
   try {
     const body = await request.json();
     const { docName, category, relatedTo, expiryDate, appointmentDateTime, viewURL, downloadURL, storagePath, fileName, mimeType, size, driveAccountId } = body;
 
-    if (!docName || !category || !downloadURL || !storagePath || !fileName) {
+    // An appointment can exist as a pure calendar entry with NO attached
+    // file (just a date/time + who it's for) — so for appointments, the
+    // file-related fields are optional. Every other document still requires
+    // an actual uploaded file.
+    const isAppointmentEntry = !!appointmentDateTime;
+    const hasFile = !!(downloadURL && storagePath && fileName);
+
+    if (!docName || !category) {
+      return NextResponse.json({ error: 'Document name and category are required.' }, { status: 400 });
+    }
+    if (!isAppointmentEntry && !hasFile) {
       return NextResponse.json({ error: 'Missing required document fields.' }, { status: 400 });
     }
 
@@ -67,8 +82,12 @@ export async function POST(request: NextRequest) {
       // doc, so the daily cron never sends the same notice twice.
       notified30: false, notified15: false, notified5: false,
       appointmentReminderSent: false,
-      viewURL: viewURL || downloadURL, downloadURL, storagePath, fileName,
+      viewURL: hasFile ? (viewURL || downloadURL) : null,
+      downloadURL: downloadURL || null,
+      storagePath: storagePath || null,
+      fileName: fileName || null,
       mimeType: mimeType || '', size: size || '',
+      hasFile,
       uploadedAt: new Date(),
     });
 
@@ -106,9 +125,43 @@ export async function POST(request: NextRequest) {
   }
 }
 
+// PATCH — reassign an existing document's category. System Admin only
+// (the hardcoded Admin login specifically) — a correction tool for when
+// something was filed under the wrong category, not a general editing
+// feature available to every admin.
+export async function PATCH(request: NextRequest) {
+  if (!(await isSystemAdminRequest(request))) {
+    return NextResponse.json(
+      { error: 'Only the system Admin account can change a document\'s category.' },
+      { status: 403 }
+    );
+  }
+  try {
+    const { docId, category } = await request.json();
+    if (!docId || !category) {
+      return NextResponse.json({ error: 'docId and category are required.' }, { status: 400 });
+    }
+    const db = getAdminDb();
+    const ref = db.collection('family_docs').doc(docId);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      return NextResponse.json({ error: 'Document not found.' }, { status: 404 });
+    }
+    await ref.update({ category });
+    return NextResponse.json({ ok: true });
+  } catch (err: any) {
+    console.error('[family-docs PATCH Error]', err);
+    return NextResponse.json({ error: 'Failed to update category.' }, { status: 500 });
+  }
+}
+
 export async function DELETE(request: NextRequest) {
-  if (!(await isAdminRequest(request))) {
-    return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+  if (!(await isAuthenticatedRequest(request))) {
+    return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  const delPerms = await getRequestPermissions(request);
+  if (!delPerms || !canDelete(delPerms)) {
+    return NextResponse.json({ error: 'You do not have permission to delete documents.' }, { status: 403 });
   }
   try {
     const { docId } = await request.json();

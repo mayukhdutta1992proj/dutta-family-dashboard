@@ -4,8 +4,11 @@
 // session cookies directly (same cookies the middleware checks) so the
 // client can hard-redirect straight to /controller.
 //
-// Lockout: 3 wrong attempts → 60s lockout (enforced server-side, not just
-// client-side, so it can't be bypassed by clearing localStorage).
+// Lockout: 3 wrong attempts → locked. This is now PERSISTENT — it does
+// NOT auto-expire on a timer — and only clears when an admin unlocks the
+// member from the Access Control page (any admin-role member can do
+// this). Enforced server-side either way, so it can't be bypassed by
+// clearing localStorage or requesting a fresh code.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -15,7 +18,6 @@ const SESSION_COOKIE = 'dutta_session';
 const ADMIN_COOKIE   = 'dutta_admin_session';
 const MAX_AGE        = 60 * 60 * 24 * 30; // 30-day ceiling — actual per-member expiry is enforced server-side (see authGuard.ts), this is just how long the browser keeps the cookie around at most
 const MAX_ATTEMPTS   = 3;
-const LOCKOUT_MS     = 60 * 1000;
 
 export async function POST(request: NextRequest) {
   try {
@@ -37,12 +39,11 @@ export async function POST(request: NextRequest) {
 
     const data = snap.data()!;
 
-    // Check lockout
-    if (data.lockedUntil && data.lockedUntil > Date.now()) {
-      const waitSec = Math.ceil((data.lockedUntil - Date.now()) / 1000);
+    // Check lockout — persistent, no auto-expiry. Only an admin unlock clears this.
+    if (data.locked) {
       return NextResponse.json(
-        { error: `Too many attempts. Try again in ${waitSec}s.`, lockedUntil: data.lockedUntil },
-        { status: 429 }
+        { error: 'This account is locked due to too many incorrect codes. Please contact your family admin to unlock it.', locked: true },
+        { status: 423 }
       );
     }
 
@@ -57,11 +58,10 @@ export async function POST(request: NextRequest) {
       const attempts = (data.attempts || 0) + 1;
 
       if (attempts >= MAX_ATTEMPTS) {
-        const lockedUntil = Date.now() + LOCKOUT_MS;
-        await otpRef.update({ attempts, lockedUntil });
+        await otpRef.update({ attempts, locked: true });
         return NextResponse.json(
-          { error: `Too many attempts. Try again in 60s.`, lockedUntil },
-          { status: 429 }
+          { error: 'Too many incorrect attempts. This account is now locked — please contact your family admin to unlock it.', locked: true },
+          { status: 423 }
         );
       }
 
