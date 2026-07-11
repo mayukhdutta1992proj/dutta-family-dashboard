@@ -21,7 +21,7 @@ import {
 import { getCategoryBadgeClass, CATEGORY_COLOR_KEYS } from '@/lib/categoryColors';
 import { guessExpiryDateFromPdf } from '@/lib/pdfDateExtractor';
 import ImageEditor from '@/components/family/ImageEditor';
-import { convertImageToPdf } from '@/lib/imageToPdf';
+import { convertImageToPdf, mergeImagesToPdf } from '@/lib/imageToPdf';
 import toast from 'react-hot-toast';
 import { format } from 'date-fns';
 
@@ -252,8 +252,8 @@ export default function FamilyPage() {
   const [categories, setCategories]       = useState<Category[]>([]);
   const [category, setCategory]           = useState<string>('');
   const [relatedTo, setRelatedTo]         = useState('');
-  const [selectedFile, setSelectedFile]   = useState<File | null>(null);
-  const [showImageEditor, setShowImageEditor] = useState(false);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [showImageEditor, setShowImageEditor] = useState<number | null>(null); // index of the file being edited, or null
   const [convertingToPdf, setConvertingToPdf] = useState(false);
   const [expiryDate, setExpiryDate]       = useState('');
   const [appointmentDateTime, setAppointmentDateTime] = useState('');
@@ -457,7 +457,7 @@ export default function FamilyPage() {
     return () => unsub();
   }, []);
 
-  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB — applies to every file type now
+  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB per file — applies to every file type now
 
   const onDrop = useCallback((accepted: File[], rejected: any[]) => {
     if (rejected.length > 0) {
@@ -466,47 +466,56 @@ export default function FamilyPage() {
       else toast.error('Invalid file.');
       return;
     }
-    if (accepted.length > 0) {
-      const file = accepted[0];
+    if (accepted.length === 0) return;
 
-      if (file.size > MAX_UPLOAD_BYTES) {
-        toast.error('File too large. Maximum 10 GB.');
-        return;
-      }
+    const tooLarge = accepted.filter((f) => f.size > MAX_UPLOAD_BYTES);
+    if (tooLarge.length > 0) {
+      toast.error(`${tooLarge.length > 1 ? 'Some files are' : `"${tooLarge[0].name}" is`} too large. Maximum 10 GB per file.`);
+    }
+    const validFiles = accepted.filter((f) => f.size <= MAX_UPLOAD_BYTES);
+    if (validFiles.length === 0) return;
 
-      setSelectedFile(file);
-      setShowImageEditor(false);
-      if (!docName) setDocName(file.name.replace(/\.[^/.]+$/, ''));
-      // Clear any stale validation errors from a previous failed submit
-      // attempt — selecting a file (and auto-filling the name from it)
-      // should immediately clear both "file required" and "name required",
-      // not wait for the next click on Upload.
-      setFormErrors((prev) => ({ ...prev, file: '', docName: '' }));
+    // Adds to whatever's already selected, so multiple drag-drop/browse
+    // actions can build up one batch — not a replace.
+    setSelectedFiles((prev) => [...prev, ...validFiles]);
+    setShowImageEditor(null);
+    if (!docName) setDocName(validFiles[0].name.replace(/\.[^/.]+$/, ''));
+    // Clear any stale validation errors from a previous failed submit
+    // attempt — selecting a file (and auto-filling the name from it)
+    // should immediately clear both "file required" and "name required",
+    // not wait for the next click on Upload.
+    setFormErrors((prev) => ({ ...prev, file: '', docName: '' }));
 
-      // Best-effort scan for an expiry/renewal date inside the PDF text.
-      // Still fully editable afterward — this is just a convenience guess.
+    // Best-effort scan for an expiry/renewal date inside the PDF text —
+    // only when exactly one file is selected in total and it's a PDF, to
+    // avoid ambiguity about which file a date belongs to in a batch.
+    const allFilesAfterAdd = [...selectedFiles, ...validFiles];
+    if (allFilesAfterAdd.length === 1 && allFilesAfterAdd[0].type === 'application/pdf') {
       setExpiryDate('');
       setExpiryAutoFilled(false);
-      if (file.type === 'application/pdf') {
-        setScanningPdf(true);
-        guessExpiryDateFromPdf(file)
-          .then((iso) => {
-            if (iso) {
-              setExpiryDate(iso);
-              setExpiryAutoFilled(true);
-              toast.success('Found a possible expiry date in the PDF — please double-check it.');
-            }
-          })
-          .finally(() => setScanningPdf(false));
-      }
+      setScanningPdf(true);
+      guessExpiryDateFromPdf(allFilesAfterAdd[0])
+        .then((iso) => {
+          if (iso) {
+            setExpiryDate(iso);
+            setExpiryAutoFilled(true);
+            toast.success('Found a possible expiry date in the PDF — please double-check it.');
+          }
+        })
+        .finally(() => setScanningPdf(false));
     }
-  }, [docName]);
+  }, [docName, selectedFiles]);
+
+  const removeSelectedFile = (index: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
+    setShowImageEditor(null);
+  };
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    multiple: false,
-    // No maxSize here — every accepted type shares one 10GB ceiling now,
-    // checked inside onDrop above.
+    multiple: true,
+    // No maxSize here — every accepted type shares one 10GB-per-file
+    // ceiling now, checked inside onDrop above.
     accept: {
       'application/pdf': ['.pdf'],
       'image/jpeg': ['.jpg', '.jpeg'],
@@ -538,7 +547,7 @@ export default function FamilyPage() {
     if (!relatedTo)      errs.relatedTo = 'Please select who this is related to.';
     // A file is required for everything EXCEPT an appointment, which can be
     // a pure calendar entry (date/time + who) with no document attached.
-    if (!selectedFile && !isAppointmentCategory) errs.file = 'Please select a file.';
+    if (selectedFiles.length === 0 && !isAppointmentCategory) errs.file = 'Please select at least one file.';
     if (isAppointmentCategory && !appointmentDateTime) errs.appointmentDateTime = 'Appointment date & time is required.';
     if (Object.keys(errs).length) { setFormErrors(errs); return; }
     setFormErrors({});
@@ -546,7 +555,7 @@ export default function FamilyPage() {
     // File-less appointment → write the calendar record directly, skipping
     // the whole file-upload pipeline (there's nothing to upload). The
     // server still sends the same appointment confirmation email.
-    if (isAppointmentCategory && !selectedFile) {
+    if (isAppointmentCategory && selectedFiles.length === 0) {
       try {
         await addDocMetadata({
           docName, category, relatedTo,
@@ -557,7 +566,7 @@ export default function FamilyPage() {
           fileName: null, mimeType: '', size: '', driveAccountId: 'default',
         });
         toast.success(`Appointment "${docName}" saved. Confirmation sent.`);
-        setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFile(null); setShowImageEditor(false);
+        setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFiles([]); setShowImageEditor(null);
         setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
       } catch (err: any) {
         toast.error(err.message || 'Failed to save appointment.');
@@ -565,26 +574,38 @@ export default function FamilyPage() {
       return;
     }
 
-    startVideoUpload({
-      file: selectedFile!,
-      docName,
-      category,
-      relatedTo,
-      expiryDate: expiryDate || null,
-      appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
+    // Each selected file becomes its own document. With more than one
+    // file, each gets a distinguishing "(n)" suffix on the name so they
+    // don't all show up with an identical title in the Family list.
+    const multiple = selectedFiles.length > 1;
+    selectedFiles.forEach((file, i) => {
+      startVideoUpload({
+        file,
+        docName: multiple ? `${docName} (${i + 1})` : docName,
+        category,
+        relatedTo,
+        expiryDate: expiryDate || null,
+        appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
+      });
     });
-    toast.success(`"${docName}" upload started — tracked at the bottom of your screen.`);
-    setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFile(null); setShowImageEditor(false);
+    toast.success(
+      multiple
+        ? `${selectedFiles.length} uploads started — tracked at the bottom of your screen.`
+        : `"${docName}" upload started — tracked at the bottom of your screen.`
+    );
+    setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFiles([]); setShowImageEditor(null);
     setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
   };
 
-  // Converts the selected image to a single-page PDF entirely in the
+  // Merges every selected image into ONE multi-page PDF, entirely in the
   // browser (no server round-trip for the conversion itself), then
-  // uploads the resulting PDF through the exact same chunked pipeline as
-  // everything else — so it appears, gets notified, and is stored exactly
-  // like any other PDF document.
+  // uploads the single resulting PDF through the exact same chunked
+  // pipeline as everything else — so it appears, gets notified, and is
+  // stored exactly like any other PDF document. With just one image
+  // selected, this produces a normal single-page PDF, same as before.
   const handleConvertToPdfUpload = async () => {
-    if (!selectedFile || !isImageFile(selectedFile)) return;
+    const images = selectedFiles.filter(isImageFile);
+    if (images.length === 0) return;
     const errs: Record<string, string> = {};
     if (!docName.trim()) errs.docName = 'Document name is required.';
     if (!category)       errs.category = 'Please select a category.';
@@ -595,7 +616,9 @@ export default function FamilyPage() {
 
     setConvertingToPdf(true);
     try {
-      const pdfFile = await convertImageToPdf(selectedFile);
+      const pdfFile = images.length > 1
+        ? await mergeImagesToPdf(images, docName)
+        : await convertImageToPdf(images[0]);
       startVideoUpload({
         file: pdfFile,
         docName,
@@ -604,11 +627,15 @@ export default function FamilyPage() {
         expiryDate: expiryDate || null,
         appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
       });
-      toast.success(`"${docName}" converted to PDF — upload started, tracked at the bottom of your screen.`);
-      setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFile(null); setShowImageEditor(false);
+      toast.success(
+        images.length > 1
+          ? `${images.length} images merged into one PDF — upload started, tracked at the bottom of your screen.`
+          : `"${docName}" converted to PDF — upload started, tracked at the bottom of your screen.`
+      );
+      setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFiles([]); setShowImageEditor(null);
       setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
     } catch (err: any) {
-      toast.error(err.message || 'Failed to convert image to PDF.');
+      toast.error(err.message || 'Failed to convert image(s) to PDF.');
     } finally {
       setConvertingToPdf(false);
     }
@@ -748,50 +775,75 @@ export default function FamilyPage() {
             )}
           </div>
 
-          {/* Dropzone */}
+          {/* Dropzone — always shows the "add files" prompt; already-selected
+              files are listed separately below so you can keep adding more */}
           <div {...getRootProps()}
             className={`border-2 border-dashed rounded-xl p-5 text-center cursor-pointer transition-colors mb-3
               ${isDragActive ? 'border-navy-500 bg-navy-50' : 'border-gray-200 hover:border-navy-300'}
               ${formErrors.file ? 'border-red-300 bg-red-50' : ''}`}>
             <input {...getInputProps()} />
-            {selectedFile ? (
-              <div className="space-y-1">
-                <div className="text-3xl">📎</div>
-                <p className="font-body text-sm font-semibold text-navy-700">{selectedFile.name}</p>
-                <p className="text-xs text-gray-400">{inrFmt(selectedFile.size)} · Click to change</p>
-              </div>
-            ) : (
-              <div className="space-y-1">
-                <div className="text-4xl">☁️</div>
-                <p className="font-body text-sm text-gray-600">
-                  {isDragActive ? 'Drop your file here…' : 'Drag & drop, or click to browse'}
-                </p>
-                {isAppointmentCategory ? (
-                  <p className="text-xs text-emerald-600 font-body">📅 Optional for appointments — you can save just the date & time, with no file.</p>
-                ) : (
-                  <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, WEBM · Max 10 GB</p>
-                )}
-              </div>
-            )}
+            <div className="space-y-1">
+              <div className="text-4xl">☁️</div>
+              <p className="font-body text-sm text-gray-600">
+                {isDragActive ? 'Drop your files here…' : selectedFiles.length > 0 ? 'Drag & drop, or click to add more files' : 'Drag & drop, or click to browse — select multiple at once'}
+              </p>
+              {isAppointmentCategory ? (
+                <p className="text-xs text-emerald-600 font-body">📅 Optional for appointments — you can save just the date & time, with no file.</p>
+              ) : (
+                <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, WEBM · Max 10 GB per file</p>
+              )}
+            </div>
           </div>
           {formErrors.file && <p className="text-red-500 text-xs mb-2">⚠️ {formErrors.file}</p>}
 
-          {/* Crop & resize — only offered for image files */}
-          {selectedFile && isImageFile(selectedFile) && !showImageEditor && (
-            <button
-              onClick={() => setShowImageEditor(true)}
-              className="mb-3 text-xs font-semibold font-body text-navy-600 hover:text-navy-800 flex items-center gap-1"
-            >
-              ✂️ Crop / resize this image
-            </button>
-          )}
-          {selectedFile && showImageEditor && (
-            <div className="mb-3">
-              <ImageEditor
-                file={selectedFile}
-                onApply={(edited) => { setSelectedFile(edited); setShowImageEditor(false); toast.success('Image updated.'); }}
-                onCancel={() => setShowImageEditor(false)}
-              />
+          {/* Selected files list */}
+          {selectedFiles.length > 0 && (
+            <div className="mb-3 space-y-2">
+              {selectedFiles.map((file, i) => (
+                <div key={i}>
+                  <div className="flex items-center gap-2 bg-gray-50 rounded-xl px-3 py-2">
+                    <span className="text-lg shrink-0">📎</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-body text-xs font-semibold text-navy-700 truncate">{file.name}</p>
+                      <p className="text-[11px] text-gray-400">{inrFmt(file.size)}</p>
+                    </div>
+                    {isImageFile(file) && (
+                      <button
+                        onClick={() => setShowImageEditor(showImageEditor === i ? null : i)}
+                        className="text-xs font-semibold font-body text-navy-600 hover:text-navy-800 shrink-0"
+                        title="Crop / resize this image"
+                      >
+                        ✂️
+                      </button>
+                    )}
+                    <button
+                      onClick={() => removeSelectedFile(i)}
+                      className="text-gray-300 hover:text-red-500 text-sm shrink-0"
+                      title="Remove"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  {showImageEditor === i && (
+                    <div className="mt-2">
+                      <ImageEditor
+                        file={file}
+                        onApply={(edited) => {
+                          setSelectedFiles((prev) => prev.map((f, idx) => (idx === i ? edited : f)));
+                          setShowImageEditor(null);
+                          toast.success('Image updated.');
+                        }}
+                        onCancel={() => setShowImageEditor(null)}
+                      />
+                    </div>
+                  )}
+                </div>
+              ))}
+              {selectedFiles.length > 1 && (
+                <p className="text-[11px] text-gray-400 font-body">
+                  {selectedFiles.length} files selected — each uploads as its own document, unless you use "Convert to PDF" below to merge the images into one.
+                </p>
+              )}
             </div>
           )}
 
@@ -819,10 +871,14 @@ export default function FamilyPage() {
               className="flex-1 py-2.5 bg-navy-700 text-white rounded-xl font-semibold font-body hover:bg-navy-900 transition-all disabled:opacity-50 text-sm">
               ⬆️ Upload to Google Drive
             </button>
-            {selectedFile && isImageFile(selectedFile) && (
+            {selectedFiles.some(isImageFile) && (
               <button onClick={handleConvertToPdfUpload} disabled={convertingToPdf}
                 className="flex-1 py-2.5 bg-white text-navy-700 border-2 border-navy-700 rounded-xl font-semibold font-body hover:bg-navy-50 transition-all disabled:opacity-50 text-sm">
-                {convertingToPdf ? '⏳ Converting…' : '📄 Convert to PDF & Upload'}
+                {convertingToPdf
+                  ? '⏳ Converting…'
+                  : selectedFiles.filter(isImageFile).length > 1
+                    ? `📄 Merge ${selectedFiles.filter(isImageFile).length} Images to PDF & Upload`
+                    : '📄 Convert to PDF & Upload'}
               </button>
             )}
           </div>
