@@ -13,6 +13,7 @@ import {
   addDocMetadata,
   deleteDocMetadata,
   updateDocCategory,
+  updateDocOfflineAvailability,
   DocMetadata,
 } from '@/lib/firestore';
 import {
@@ -22,6 +23,7 @@ import { getCategoryBadgeClass, CATEGORY_COLOR_KEYS } from '@/lib/categoryColors
 import { guessExpiryDateFromPdf } from '@/lib/pdfDateExtractor';
 import ImageEditor from '@/components/family/ImageEditor';
 import { convertImageToPdf, mergeImagesToPdf } from '@/lib/imageToPdf';
+import { syncOfflineDocs, isEligibleForOffline, isCached, getCachedBlob, OFFLINE_MAX_BYTES } from '@/lib/offlineCache';
 import toast from 'react-hot-toast';
 import { format } from 'date-fns';
 
@@ -65,21 +67,66 @@ function DocCard({
   isSystemAdmin,
   canDownload,
   canDelete,
+  isOnline,
   categories,
   onDelete,
   onCategoryChange,
+  onOfflineToggle,
 }: {
   doc: DocMetadata;
   isAdmin: boolean;
   isSystemAdmin: boolean;
   canDownload: boolean;
   canDelete: boolean;
+  isOnline: boolean;
   categories: Category[];
   onDelete: (doc: DocMetadata) => void;
   onCategoryChange: (doc: DocMetadata, newCategory: string) => Promise<void>;
+  onOfflineToggle: (doc: DocMetadata) => Promise<void>;
 }) {
   const [editingCategory, setEditingCategory] = useState(false);
   const [savingCategory, setSavingCategory] = useState(false);
+  const [savingOffline, setSavingOffline] = useState(false);
+  const [cachedHere, setCachedHere] = useState(false);
+  const [openingOffline, setOpeningOffline] = useState(false);
+
+  useEffect(() => {
+    if (doc.offlineAvailable) {
+      isCached(doc).then(setCachedHere);
+    } else {
+      setCachedHere(false);
+    }
+  }, [doc.offlineAvailable, doc.id]);
+
+  const handleOfflineToggle = async () => {
+    setSavingOffline(true);
+    try {
+      await onOfflineToggle(doc);
+    } finally {
+      setSavingOffline(false);
+    }
+  };
+
+  // When there's no connection, open the version cached on THIS device
+  // instead of Google Drive's live viewer (which needs a network round
+  // trip even for a file whose bytes we already have locally).
+  const handleOfflineView = async () => {
+    setOpeningOffline(true);
+    try {
+      const blob = await getCachedBlob(doc);
+      if (!blob) {
+        toast.error('Not available offline on this device yet — open it once while connected first.');
+        return;
+      }
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank');
+      // Revoke well after the new tab has had time to load it.
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } finally {
+      setOpeningOffline(false);
+    }
+  };
+
   const cat = categories.find((c) => c.name === doc.category);
   const uploadedAt = doc.uploadedAt
     ? format(new Date(doc.uploadedAt), 'dd MMM yyyy, hh:mm a')
@@ -161,10 +208,15 @@ function DocCard({
                 {savingCategory && <span className="text-[10px] text-gray-400 font-body">saving…</span>}
               </div>
             ) : (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className={`text-xs px-2 py-0.5 rounded-full font-body font-medium ${getCategoryBadgeClass(cat?.color || 'gray')}`}>
                   {doc.category}
                 </span>
+                {doc.offlineAvailable && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-100 text-blue-600 font-body font-medium" title={cachedHere ? 'Cached on this device' : 'Marked offline — not yet cached on this device'}>
+                    {cachedHere ? '📥 Offline ready' : '📥 Offline (syncing…)'}
+                  </span>
+                )}
                 {isSystemAdmin && (
                   <button
                     onClick={() => setEditingCategory(true)}
@@ -202,15 +254,25 @@ function DocCard({
       <div className="flex gap-2 flex-wrap">
         {doc.storagePath ? (
           <>
-            <a
-              href={`https://drive.google.com/file/d/${doc.storagePath}/view`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-700 text-white hover:bg-navy-900 transition-colors"
-            >
-              👁 View
-            </a>
-            {canDownload && (
+            {isOnline ? (
+              <a
+                href={`https://drive.google.com/file/d/${doc.storagePath}/view`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-700 text-white hover:bg-navy-900 transition-colors"
+              >
+                👁 View
+              </a>
+            ) : (
+              <button
+                onClick={handleOfflineView}
+                disabled={openingOffline}
+                className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-700 text-white hover:bg-navy-900 transition-colors disabled:opacity-60"
+              >
+                {openingOffline ? '…' : cachedHere ? '👁 View (offline)' : '👁 View — not cached'}
+              </button>
+            )}
+            {canDownload && isOnline && (
               <a
                 href={`/api/drive/download?fileId=${doc.storagePath}&filename=${encodeURIComponent(doc.fileName || 'download')}&driveAccountId=${doc.driveAccountId || 'default'}`}
                 className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-50 text-navy-700 border border-navy-200 hover:bg-navy-100 transition-colors"
@@ -231,6 +293,17 @@ function DocCard({
           </button>
         )}
       </div>
+
+      {/* Offline-availability toggle — any admin, only for eligible files */}
+      {isAdmin && doc.storagePath && isEligibleForOffline(doc) && (
+        <button
+          onClick={handleOfflineToggle}
+          disabled={savingOffline}
+          className="mt-2 text-[11px] font-body text-gray-400 hover:text-navy-600 disabled:opacity-50"
+        >
+          {savingOffline ? 'Saving…' : doc.offlineAvailable ? '🚫 Remove from offline access' : '📥 Make available offline'}
+        </button>
+      )}
     </div>
   );
 }
@@ -248,6 +321,22 @@ export default function FamilyPage() {
   const activeInlineUpload = [...videoUploads].reverse().find((u) => u.status === 'uploading' || u.status === 'finalizing' || u.status === 'starting');
   const [docs, setDocs]                   = useState<DocMetadata[]>([]);
   const [loading, setLoading]             = useState(true);
+  const [isOnline, setIsOnline]           = useState(true);
+
+  // Tracks connectivity so document cards know whether to use the live
+  // Drive viewer or fall back to whatever's been cached on this device.
+  useEffect(() => {
+    setIsOnline(navigator.onLine);
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
   const [docName, setDocName]             = useState('');
   const [categories, setCategories]       = useState<Category[]>([]);
   const [category, setCategory]           = useState<string>('');
@@ -453,6 +542,10 @@ export default function FamilyPage() {
     const unsub = subscribeToFamilyDocs((fetchedDocs) => {
       setDocs(fetchedDocs);
       setLoading(false);
+      // Best-effort background sync — caches any newly admin-flagged
+      // documents onto THIS device while connected, and cleans up
+      // anything no longer flagged. Never blocks the page.
+      syncOfflineDocs(fetchedDocs);
     });
     return () => unsub();
   }, []);
@@ -673,6 +766,20 @@ export default function FamilyPage() {
     }
   };
 
+  const handleOfflineToggle = async (doc: DocMetadata) => {
+    const next = !doc.offlineAvailable;
+    try {
+      await updateDocOfflineAvailability(doc.id!, next);
+      toast.success(
+        next
+          ? `"${doc.docName}" marked for offline access — each family member's device will cache it next time they're online.`
+          : `"${doc.docName}" removed from offline access.`
+      );
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to update offline availability.');
+    }
+  };
+
   const filteredDocs = docs.filter((doc) => {
     if (filterCategory !== 'All' && doc.category !== filterCategory) return false;
     if (filterRelated !== 'All' && doc.relatedTo !== filterRelated) return false;
@@ -691,6 +798,15 @@ export default function FamilyPage() {
             📦 Google Drive · ⚡ Firestore real-time sync
           </p>
         </div>
+
+        {!isOnline && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+            <p className="text-sm font-semibold font-body text-amber-700">📡 You're offline</p>
+            <p className="text-xs text-amber-600 font-body mt-0.5">
+              Showing documents cached on this device. Only files an admin marked "available offline" — and that this device already opened while connected — can be viewed right now. Uploading, editing, and deleting are unavailable until you're back online.
+            </p>
+          </div>
+        )}
 
         {/* Upload panel — hidden for view-only members */}
         {canUpload && (
@@ -1111,7 +1227,7 @@ export default function FamilyPage() {
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredDocs.map(doc => (
-                <DocCard key={doc.id} doc={doc} isAdmin={user?.role === 'admin'} isSystemAdmin={user?.name === 'Admin' && user?.role === 'admin'} canDownload={canDownload} canDelete={canDelete} categories={categories} onDelete={handleDelete} onCategoryChange={handleCategoryChange} />
+                <DocCard key={doc.id} doc={doc} isAdmin={user?.role === 'admin'} isSystemAdmin={user?.name === 'Admin' && user?.role === 'admin'} canDownload={canDownload} canDelete={canDelete} isOnline={isOnline} categories={categories} onDelete={handleDelete} onCategoryChange={handleCategoryChange} onOfflineToggle={handleOfflineToggle} />
               ))}
             </div>
           </div>

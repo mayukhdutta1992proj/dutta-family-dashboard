@@ -7,7 +7,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { isAuthenticatedRequest, getSessionUser, getRequestPermissions, isSystemAdminRequest } from '@/lib/authGuard';
+import { isAuthenticatedRequest, isAdminRequest, getSessionUser, getRequestPermissions, isSystemAdminRequest } from '@/lib/authGuard';
 import { canUpload, canDelete } from '@/lib/permissions';
 import { sendEmail, emailWrapper } from '@/lib/email';
 import { getAppointmentRecipients, appointmentConfirmationEmail } from '@/lib/appointmentNotify';
@@ -130,16 +130,13 @@ export async function POST(request: NextRequest) {
 // something was filed under the wrong category, not a general editing
 // feature available to every admin.
 export async function PATCH(request: NextRequest) {
-  if (!(await isSystemAdminRequest(request))) {
-    return NextResponse.json(
-      { error: 'Only the system Admin account can change a document\'s category.' },
-      { status: 403 }
-    );
+  if (!(await isAuthenticatedRequest(request))) {
+    return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
-    const { docId, category } = await request.json();
-    if (!docId || !category) {
-      return NextResponse.json({ error: 'docId and category are required.' }, { status: 400 });
+    const { docId, category, offlineAvailable } = await request.json();
+    if (!docId) {
+      return NextResponse.json({ error: 'docId is required.' }, { status: 400 });
     }
     const db = getAdminDb();
     const ref = db.collection('family_docs').doc(docId);
@@ -147,11 +144,40 @@ export async function PATCH(request: NextRequest) {
     if (!snap.exists) {
       return NextResponse.json({ error: 'Document not found.' }, { status: 404 });
     }
-    await ref.update({ category });
+
+    const updates: Record<string, any> = {};
+
+    // Category reassignment — restricted to the hardcoded System Admin,
+    // same as before.
+    if (category !== undefined) {
+      if (!(await isSystemAdminRequest(request))) {
+        return NextResponse.json(
+          { error: 'Only the system Admin account can change a document\'s category.' },
+          { status: 403 }
+        );
+      }
+      updates.category = category;
+    }
+
+    // Offline-availability flag — any admin can toggle this; it's a much
+    // lighter-weight decision than re-filing a document's category, and
+    // matches the general pattern for admin content management.
+    if (offlineAvailable !== undefined) {
+      if (!(await isAdminRequest(request))) {
+        return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+      }
+      updates.offlineAvailable = !!offlineAvailable;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json({ error: 'Nothing to update.' }, { status: 400 });
+    }
+
+    await ref.update(updates);
     return NextResponse.json({ ok: true });
   } catch (err: any) {
     console.error('[family-docs PATCH Error]', err);
-    return NextResponse.json({ error: 'Failed to update category.' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to update document.' }, { status: 500 });
   }
 }
 

@@ -124,7 +124,7 @@ export async function PATCH(request: NextRequest) {
   }
   try {
     const body = await request.json();
-    const { email, sessionDurationHours, permissions, unlockOtp } = body;
+    const { email, sessionDurationHours, permissions, unlockOtp, forceLogout } = body;
     const normalisedEmail = (email || '').trim().toLowerCase();
 
     if (!normalisedEmail) {
@@ -154,6 +154,16 @@ export async function PATCH(request: NextRequest) {
     }
 
     const updates: Record<string, any> = {};
+
+    // Force logout — any admin can do this. Invalidates whatever session
+    // this member currently has active (on any device), without removing
+    // their account or changing any of their access settings — they can
+    // simply log back in right away. Distinct from Remove (which revokes
+    // access entirely) and from Unlock (which is about OTP attempts, not
+    // an active session).
+    if (forceLogout) {
+      updates.forceLogoutAfter = Date.now();
+    }
 
     // Session duration — restricted to the hardcoded System Admin only.
     if (sessionDurationHours !== undefined) {

@@ -171,6 +171,7 @@ export interface DocMetadata {
   mimeType:     string;
   size?:        string;
   hasFile?:     boolean; // false for file-less appointment entries
+  offlineAvailable?: boolean; // true if this doc's file is cached for offline viewing on each member's own device
 }
 
 export async function addDocMetadata(
@@ -215,16 +216,48 @@ export async function updateDocCategory(docId: string, category: string): Promis
   }
 }
 
+// Any admin (not just System Admin) can flag a document as available
+// offline — this just marks the intent; the actual caching of the file
+// bytes happens separately on each member's own device (see
+// src/lib/offlineCache.ts), since offline storage is inherently per-device.
+export async function updateDocOfflineAvailability(docId: string, offlineAvailable: boolean): Promise<void> {
+  const res = await fetch('/api/family-docs', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ docId, offlineAvailable }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to update offline availability' }));
+    throw new Error(err.error || 'Failed to update offline availability');
+  }
+}
+
+const FAMILY_DOCS_CACHE_KEY = 'dutta_family_docs_cache';
+
 export function subscribeToFamilyDocs(callback: (docs: DocMetadata[]) => void) {
   let cancelled = false;
   const load = async () => {
     try {
       const res = await fetch('/api/family-docs');
-      if (!res.ok) { if (!cancelled) callback([]); return; }
+      if (!res.ok) throw new Error('fetch failed');
       const { docs } = await res.json();
-      if (!cancelled) callback(docs || []);
+      if (cancelled) return;
+      callback(docs || []);
+      // Cache the metadata list itself (not the files) so the page still
+      // shows something useful if opened while already offline — the
+      // actual file bytes for offline-flagged docs are cached separately,
+      // see src/lib/offlineCache.ts.
+      try { localStorage.setItem(FAMILY_DOCS_CACHE_KEY, JSON.stringify(docs || [])); } catch { /* storage full — non-critical */ }
     } catch {
-      if (!cancelled) callback([]);
+      if (cancelled) return;
+      // Likely offline — fall back to whatever we last successfully loaded,
+      // rather than showing an empty list.
+      try {
+        const cached = localStorage.getItem(FAMILY_DOCS_CACHE_KEY);
+        callback(cached ? JSON.parse(cached) : []);
+      } catch {
+        callback([]);
+      }
     }
   };
   load();

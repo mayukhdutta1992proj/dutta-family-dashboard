@@ -43,7 +43,7 @@ const DOC_ACCESS_LEVELS: { value: DocAccessLevel; label: string; hint: string }[
 
 const DURATION_PRESETS = [
   { label: '1 hour', hours: 1 }, { label: '8 hours', hours: 8 }, { label: '24 hours', hours: 24 },
-  { label: '3 days', hours: 72 }, { label: '7 days', hours: 168 }, { label: '30 days', hours: 720 },
+  { label: '3 days', hours: 72 }, { label: '7 days', hours: 168 }, { label: '14 days', hours: 336 }, { label: '30 days', hours: 720 },
 ];
 
 function formatDuration(hours?: number): string {
@@ -117,6 +117,11 @@ export default function AccessControlPage() {
 
   const handleUnlock = (m: Member) =>
     patchMember(m.email, { unlockOtp: true }, `${m.name} unlocked — they have 3 fresh attempts now.`);
+
+  const handleForceLogout = (m: Member) => {
+    if (!confirm(`Force logout ${m.name}? They'll be signed out of any device they're currently logged in on, within about a minute (or instantly once they're back online, if offline). They can log back in right away — this doesn't remove their access.`)) return;
+    patchMember(m.email, { forceLogout: true }, `${m.name} has been signed out.`);
+  };
 
   const handleAdd = async () => {
     if (!name.trim() || !email.trim()) { toast.error('Enter both name and email.'); return; }
@@ -370,6 +375,19 @@ export default function AccessControlPage() {
                             Stays logged in for <strong className="text-navy-700">{formatDuration(m.sessionDurationHours)}</strong>
                           </p>
                         )}
+                      </div>
+
+                      {/* Force logout — any admin. Ends whatever session
+                          this member currently has active, without
+                          removing their access or account. */}
+                      <div className="pt-1 border-t border-gray-100">
+                        <button onClick={() => handleForceLogout(m)} disabled={busy}
+                          className="mt-2 text-xs font-semibold font-body text-red-500 hover:text-red-700 disabled:opacity-50">
+                          {busy ? '…' : '🔌 Force logout'}
+                        </button>
+                        <p className="text-[11px] text-gray-400 font-body mt-0.5">
+                          Signs them out of any device they're currently logged in on. They can log back in immediately — this doesn't remove their access.
+                        </p>
                       </div>
                     </div>
                   )}

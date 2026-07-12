@@ -19,7 +19,13 @@ export default function LoginPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const reason = params.get('reason');
-    if (reason === 'expired') {
+    if (reason === 'denied') {
+      // Distinct from a routine timeout — this specifically means: the
+      // person was using the app offline, their access was changed or
+      // revoked in the meantime, and this was caught the moment they
+      // reconnected.
+      toast.error('Access denied. Your access has changed — please contact your family admin.', { duration: 6000 });
+    } else if (reason === 'expired') {
       toast('Your session has ended. Please log in again.', { icon: '⏱️' });
     } else if (reason === 'unauthenticated') {
       toast('Please log in to continue.', { icon: '🔒' });

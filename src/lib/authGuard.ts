@@ -28,7 +28,7 @@ import { getAdminDb } from './firebaseAdmin';
 const REVOCATION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const DEFAULT_SESSION_HOURS = 24;
 
-interface CachedMember { role: string; name: string; sessionDurationHours: number; checkedAt: number }
+interface CachedMember { role: string; name: string; sessionDurationHours: number; forceLogoutAfter: number | null; checkedAt: number }
 const revocationCache = new Map<string, CachedMember>();
 
 interface SessionCookiePayload {
@@ -56,7 +56,7 @@ function parseSessionCookie(request: NextRequest): SessionCookiePayload | null {
  * removal AND a session-duration change take effect quickly instead of
  * waiting for the cookie to expire naturally.
  */
-async function getVerifiedMember(email: string): Promise<{ role: string; name: string; sessionDurationHours: number } | null> {
+async function getVerifiedMember(email: string): Promise<{ role: string; name: string; sessionDurationHours: number; forceLogoutAfter: number | null } | null> {
   const cached = revocationCache.get(email);
   if (cached && Date.now() - cached.checkedAt < REVOCATION_CACHE_TTL_MS) {
     return cached;
@@ -74,6 +74,7 @@ async function getVerifiedMember(email: string): Promise<{ role: string; name: s
       role: data.role as string,
       name: data.name as string,
       sessionDurationHours: typeof data.sessionDurationHours === 'number' ? data.sessionDurationHours : DEFAULT_SESSION_HOURS,
+      forceLogoutAfter: typeof data.forceLogoutAfter === 'number' ? data.forceLogoutAfter : null,
     };
     revocationCache.set(email, { ...result, checkedAt: Date.now() });
     return result;
@@ -138,6 +139,14 @@ async function resolveIdentity(request: NextRequest): Promise<SessionCookiePaylo
   // Email-based member session — re-verify against Firestore (cached).
   const verified = await getVerifiedMember(parsed.email);
   if (!verified) return null; // member was removed — revoke immediately
+
+  // Enforce a force-logout, if an admin triggered one — any session
+  // issued (loginAt) BEFORE that moment is invalidated immediately,
+  // regardless of how much time was left on its normal duration. A fresh
+  // login afterward gets a new loginAt and is unaffected.
+  if (verified.forceLogoutAfter && (!parsed.loginAt || parsed.loginAt <= verified.forceLogoutAfter)) {
+    return null;
+  }
 
   // Enforce the per-member session duration. If the cookie predates this
   // feature and has no loginAt, skip the check (backward-compat — they'll
