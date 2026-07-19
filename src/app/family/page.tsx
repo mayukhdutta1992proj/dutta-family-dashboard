@@ -1145,21 +1145,36 @@ export default function FamilyPage() {
                         </span>
                       </div>
                       <p className="text-[11px] text-gray-400 font-body mb-1.5 truncate">{acc.accountEmail}</p>
+                      {!acc.ok && canDisconnect && (
+                        <p className="text-[11px] text-red-500 font-body mb-1.5">
+                          ⚠️ Can't reach this account — its access may have expired. Try Reconnect below.
+                        </p>
+                      )}
                       <div className="h-1.5 bg-gray-200 rounded-full overflow-hidden mb-1.5">
                         <div
                           className={`h-full rounded-full transition-all ${pct > 90 ? 'bg-red-500' : pct > 70 ? 'bg-amber-400' : 'bg-emerald-500'}`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                      {canDisconnect && (
-                        <button
-                          onClick={() => handleDisconnectDrive(acc)}
-                          disabled={disconnectingId === acc.id}
-                          className="text-[11px] text-red-400 hover:text-red-600 font-body disabled:opacity-40"
-                        >
-                          {disconnectingId === acc.id ? 'Disconnecting…' : 'Disconnect'}
-                        </button>
-                      )}
+                      <div className="flex items-center gap-3">
+                        {canDisconnect && (
+                          <a
+                            href={`/api/drive/oauth-start?reconnectId=${acc.id}`}
+                            className="text-[11px] text-navy-600 hover:text-navy-800 font-body"
+                          >
+                            🔄 Reconnect
+                          </a>
+                        )}
+                        {canDisconnect && (
+                          <button
+                            onClick={() => handleDisconnectDrive(acc)}
+                            disabled={disconnectingId === acc.id}
+                            className="text-[11px] text-red-400 hover:text-red-600 font-body disabled:opacity-40"
+                          >
+                            {disconnectingId === acc.id ? 'Disconnecting…' : 'Disconnect'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

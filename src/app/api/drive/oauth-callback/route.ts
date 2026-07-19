@@ -1,7 +1,10 @@
 // src/app/api/drive/oauth-callback/route.ts
 // Completes the "Connect New Google Drive Account" flow started by
 // oauth-start — exchanges the authorization code for a refresh token and
-// saves the new account to Firestore (drive_accounts collection).
+// either saves a NEW account to Firestore (drive_accounts collection), or,
+// if this was a "Reconnect" (an existing account's expired token being
+// refreshed), updates that SAME existing document in place — so any
+// documents already stored there keep working, with no duplicate entry.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { isSystemAdminRequest } from '@/lib/authGuard';
@@ -28,6 +31,7 @@ export async function GET(request: NextRequest) {
   const state = request.nextUrl.searchParams.get('state');
   const error = request.nextUrl.searchParams.get('error');
   const savedState = request.cookies.get('drive_oauth_state')?.value;
+  const reconnectId = request.cookies.get('drive_oauth_reconnect_id')?.value;
 
   if (error) {
     return redirectToFamily(origin, 'error', 'Connection cancelled.');
@@ -70,6 +74,24 @@ export async function GET(request: NextRequest) {
     }
 
     const db = getAdminDb();
+
+    if (reconnectId) {
+      // Reconnect — update the SAME existing account's token in place.
+      // Never creates a new entry, so every document already stored there
+      // (driveAccountId pointing at this same id) keeps working untouched.
+      const ref = db.collection('drive_accounts').doc(reconnectId);
+      const snap = await ref.get();
+      if (!snap.exists) {
+        return redirectToFamily(origin, 'error', 'That drive account no longer exists.');
+      }
+      await ref.update({ refreshToken: tokenData.refresh_token, reconnectedAt: new Date() });
+
+      const res = redirectToFamily(origin, 'connected', `${label} reconnected`);
+      res.cookies.delete('drive_oauth_state');
+      res.cookies.delete('drive_oauth_reconnect_id');
+      return res;
+    }
+
     await db.collection('drive_accounts').add({
       label,
       refreshToken: tokenData.refresh_token,
