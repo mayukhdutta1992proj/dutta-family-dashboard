@@ -68,6 +68,7 @@ export default function AccessControlPage() {
 
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
   const [savingId, setSavingId] = useState<string | null>(null);
   const [removingEmail, setRemovingEmail] = useState<string | null>(null);
 
@@ -263,6 +264,10 @@ export default function AccessControlPage() {
 
   const adminCount = members.filter((m) => m.role === 'admin').length;
   const generalCount = members.length - adminCount;
+  const personalCount = members.filter((m) => {
+    const hasPersonal = m.role === 'admin' ? m.permissions.adminPersonalAccess : m.permissions.sectionAccess.includes('personal');
+    return hasPersonal;
+  }).length;
 
   return (
     <AppShell>
@@ -290,6 +295,12 @@ export default function AccessControlPage() {
               <div className="font-display text-2xl font-bold text-navy-400">{generalCount}</div>
               <div className="text-[11px] text-gray-400 font-body uppercase tracking-wide">General</div>
             </div>
+            {viewerHasPersonalAccess && (
+              <div>
+                <div className="font-display text-2xl font-bold text-blue-500">{personalCount}</div>
+                <div className="text-[11px] text-gray-400 font-body uppercase tracking-wide">Personal access</div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -467,8 +478,30 @@ export default function AccessControlPage() {
         ) : members.length === 0 ? (
           <div className="text-center py-12 text-gray-400 font-body">No members yet. Add your first above.</div>
         ) : (
+          <>
+          <div className="relative">
+            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">🔍</span>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search by name or email…"
+              className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-gray-200 text-sm font-body outline-none focus:border-navy-500"
+            />
+          </div>
+          {(() => {
+            const q = searchQuery.trim().toLowerCase();
+            const filteredMembers = q
+              ? members.filter((m) => m.name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q))
+              : members;
+
+            if (filteredMembers.length === 0) {
+              return <div className="text-center py-12 text-gray-400 font-body">No members match "{searchQuery}".</div>;
+            }
+
+            return (
           <div className="space-y-3">
-            {members.map((m) => {
+            {filteredMembers.map((m) => {
               const isAdmin = m.role === 'admin';
               const busy = savingId === m.email;
               return (
@@ -652,6 +685,9 @@ export default function AccessControlPage() {
               );
             })}
           </div>
+            );
+          })()}
+          </>
         )}
       </div>
     </AppShell>

@@ -22,6 +22,7 @@ import {
 import { getCategoryBadgeClass, CATEGORY_COLOR_KEYS } from '@/lib/categoryColors';
 import { guessExpiryDateFromPdf } from '@/lib/pdfDateExtractor';
 import ImageEditor from '@/components/family/ImageEditor';
+import DocumentViewerModal from '@/components/media/DocumentViewerModal';
 import { convertImageToPdf, mergeImagesToPdf } from '@/lib/imageToPdf';
 import { syncOfflineDocs, isEligibleForOffline, isCached, getCachedBlob, OFFLINE_MAX_BYTES } from '@/lib/offlineCache';
 import { canViewSection } from '@/lib/permissions';
@@ -90,6 +91,7 @@ function DocCard({
   const [savingOffline, setSavingOffline] = useState(false);
   const [cachedHere, setCachedHere] = useState(false);
   const [openingOffline, setOpeningOffline] = useState(false);
+  const [viewerBlob, setViewerBlob] = useState<Blob | null>(null);
 
   useEffect(() => {
     if (doc.offlineAvailable) {
@@ -108,21 +110,33 @@ function DocCard({
     }
   };
 
-  // When there's no connection, open the version cached on THIS device
-  // instead of Google Drive's live viewer (which needs a network round
-  // trip even for a file whose bytes we already have locally).
-  const handleOfflineView = async () => {
+  // Unified View handler — works identically online or offline, since
+  // both paths just need to get the raw bytes into a Blob, then hand it
+  // to the in-app viewer modal. No window.open, no external Drive viewer,
+  // no reliance on the browser's own file handling (which is what caused
+  // the popup-blocking and inconsistent-preview issues on mobile).
+  const handleView = async () => {
     setOpeningOffline(true);
     try {
-      const blob = await getCachedBlob(doc);
+      let blob: Blob | null = null;
+      if (isOnline) {
+        // Prefer an already-cached copy even while online — instant, and
+        // saves bandwidth — falling back to a live fetch if not cached.
+        blob = await getCachedBlob(doc);
+        if (!blob) {
+          const url = `/api/drive/download?fileId=${doc.storagePath}&filename=${encodeURIComponent(doc.fileName || 'download')}&driveAccountId=${doc.driveAccountId || 'default'}`;
+          const res = await fetch(url);
+          if (res.ok) blob = await res.blob();
+        }
+      } else {
+        blob = await getCachedBlob(doc);
+      }
+
       if (!blob) {
-        toast.error('Not available offline on this device yet — open it once while connected first.');
+        toast.error(isOnline ? 'Could not load this document.' : 'Not available offline on this device yet — open it once while connected first.');
         return;
       }
-      const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, '_blank');
-      // Revoke well after the new tab has had time to load it.
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      setViewerBlob(blob);
     } finally {
       setOpeningOffline(false);
     }
@@ -256,24 +270,13 @@ function DocCard({
       <div className="flex gap-2 flex-wrap">
         {doc.storagePath ? (
           <>
-            {isOnline ? (
-              <a
-                href={`https://drive.google.com/file/d/${doc.storagePath}/view`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-700 text-white hover:bg-navy-900 transition-colors"
-              >
-                👁 View
-              </a>
-            ) : (
-              <button
-                onClick={handleOfflineView}
-                disabled={openingOffline}
-                className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-700 text-white hover:bg-navy-900 transition-colors disabled:opacity-60"
-              >
-                {openingOffline ? '…' : cachedHere ? '👁 View (offline)' : '👁 View — not cached'}
-              </button>
-            )}
+            <button
+              onClick={handleView}
+              disabled={openingOffline}
+              className="flex-1 text-center py-2 text-xs font-semibold font-body rounded-xl bg-navy-700 text-white hover:bg-navy-900 transition-colors disabled:opacity-60"
+            >
+              {openingOffline ? '…' : !isOnline && !cachedHere ? '👁 View — not cached' : '👁 View'}
+            </button>
             {canDownload && isOnline && (
               <a
                 href={`/api/drive/download?fileId=${doc.storagePath}&filename=${encodeURIComponent(doc.fileName || 'download')}&driveAccountId=${doc.driveAccountId || 'default'}`}
@@ -295,6 +298,16 @@ function DocCard({
           </button>
         )}
       </div>
+
+      {viewerBlob && (
+        <DocumentViewerModal
+          blob={viewerBlob}
+          mimeType={doc.mimeType || viewerBlob.type}
+          docName={doc.docName}
+          fileName={doc.fileName}
+          onClose={() => setViewerBlob(null)}
+        />
+      )}
 
       {/* Offline-availability toggle — any admin, only for eligible files */}
       {isAdmin && doc.storagePath && isEligibleForOffline(doc) && (
