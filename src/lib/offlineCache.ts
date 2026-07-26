@@ -83,11 +83,44 @@ export async function getCachedBlob(doc: DocMetadata): Promise<Blob | null> {
 }
 
 /**
- * Call whenever the document list loads or changes. Caches any
- * newly-flagged, eligible documents (only while online — this is a
- * background best-effort sync, not a blocking operation) and cleans up
- * anything no longer flagged, freeing the device's storage.
+ * Returns a usable URL for the pdf.js worker script, guaranteed to work
+ * offline once cached — explicitly stored via the Cache API (the same
+ * mechanism used for documents above), rather than relying on the
+ * browser's own implicit HTTP caching. That distinction matters: relying
+ * only on Cache-Control headers doesn't help if the file was never
+ * successfully cached before going offline, or in dev mode where caching
+ * behavior is less predictable. This is called every time a PDF is
+ * viewed, so it also transparently re-caches the worker if it's ever
+ * missing (e.g. a fresh browser profile) while online.
  */
+const WORKER_CACHE_NAME = 'dutta-app-assets-v1';
+const WORKER_PATH = '/pdf.worker.min.mjs';
+
+export async function getPdfWorkerBlobUrl(): Promise<string> {
+  if ('caches' in window) {
+    try {
+      const cache = await caches.open(WORKER_CACHE_NAME);
+      let match = await cache.match(WORKER_PATH);
+      if (!match && navigator.onLine) {
+        const res = await fetch(WORKER_PATH);
+        if (res.ok) {
+          await cache.put(WORKER_PATH, res.clone());
+          match = res;
+        }
+      }
+      if (match) {
+        const blob = await match.blob();
+        return URL.createObjectURL(blob);
+      }
+    } catch {
+      // Fall through to a direct fetch below
+    }
+  }
+  // No Cache API, or nothing cached and we're offline — fall back to a
+  // normal fetch (works fine online; will simply fail offline, same as
+  // any genuinely uncached resource would).
+  return WORKER_PATH;
+}
 export async function syncOfflineDocs(docs: DocMetadata[]): Promise<void> {
   if (!('caches' in window) || !navigator.onLine) return;
   try {

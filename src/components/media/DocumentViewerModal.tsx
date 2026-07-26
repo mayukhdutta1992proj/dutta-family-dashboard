@@ -54,8 +54,13 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
       setPdfError(null);
       try {
         const pdfjsLib = await import('pdfjs-dist');
-        pdfjsLib.GlobalWorkerOptions.workerSrc =
-          `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+        const { getPdfWorkerBlobUrl } = await import('@/lib/offlineCache');
+        // Explicitly cached via the Cache API (same mechanism used for
+        // offline documents) — not just served from our own origin and
+        // left to the browser's implicit HTTP caching, which isn't
+        // guaranteed to have kept a copy by the time we're offline,
+        // especially in dev mode where static asset caching is unreliable.
+        pdfjsLib.GlobalWorkerOptions.workerSrc = await getPdfWorkerBlobUrl();
 
         const arrayBuffer = await blob.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;

@@ -24,7 +24,7 @@ import { guessExpiryDateFromPdf } from '@/lib/pdfDateExtractor';
 import ImageEditor from '@/components/family/ImageEditor';
 import DocumentViewerModal from '@/components/media/DocumentViewerModal';
 import { convertImageToPdf, mergeImagesToPdf } from '@/lib/imageToPdf';
-import { syncOfflineDocs, isEligibleForOffline, isCached, getCachedBlob, OFFLINE_MAX_BYTES } from '@/lib/offlineCache';
+import { syncOfflineDocs, isEligibleForOffline, isCached, getCachedBlob, getPdfWorkerBlobUrl, OFFLINE_MAX_BYTES } from '@/lib/offlineCache';
 import { canViewSection } from '@/lib/permissions';
 import toast from 'react-hot-toast';
 import { format } from 'date-fns';
@@ -603,6 +603,13 @@ export default function MediaFilesPage() {
     });
     return () => unsub();
   }, []);
+
+  // Proactively caches the PDF viewer's worker script the moment this
+  // page loads (while online) — so it's ready before the person ever
+  // goes offline, rather than only becoming available after their first
+  // successful PDF view (which itself requires being online at that exact
+  // moment, defeating the purpose).
+  useEffect(() => { getPdfWorkerBlobUrl().catch(() => {}); }, []);
 
   const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB per file — applies to every file type now
 

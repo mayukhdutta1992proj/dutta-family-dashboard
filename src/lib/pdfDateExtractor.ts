@@ -137,12 +137,10 @@ export async function guessExpiryDateFromPdf(file: File): Promise<string | null>
 
   try {
     const pdfjsLib = await import('pdfjs-dist');
-    // pdfjs-dist v4+ ships ESM-only — the worker file is .mjs, not the old
-    // .min.js. Using jsdelivr (mirrors directly from npm) rather than
-    // cdnjs here, since cdnjs's curated mirror can lag behind a brand-new
-    // major version release.
-    pdfjsLib.GlobalWorkerOptions.workerSrc =
-      `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+    // Served from our own app (public/pdf.worker.min.mjs) rather than a
+    // remote CDN — consistent with the offline document viewer, and
+    // avoids depending on a third-party CDN being reachable at all.
+    pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
     const arrayBuffer = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
