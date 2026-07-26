@@ -18,7 +18,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { isAdminRequest, isSystemAdminRequest } from '@/lib/authGuard';
+import { isAdminRequest, isSystemAdminRequest, getSessionUser, getRequestPermissions } from '@/lib/authGuard';
 import { effectivePermissions, DocAccessLevel } from '@/lib/permissions';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -30,9 +30,17 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {
+    // A non-Personal admin should never even know who has Personal access
+    // — not just be blocked from the documents themselves. Determine the
+    // viewer's own standing first, so members with Personal access can be
+    // stripped from the response entirely for them.
+    const viewerSessionUser = await getSessionUser(request);
+    const viewerPerms = await getRequestPermissions(request);
+    const viewerIsRestrictedAdmin = viewerSessionUser?.role === 'admin' && viewerPerms?.adminPersonalAccess === false;
+
     const db = getAdminDb();
     const snap = await db.collection('authorised_users').orderBy('addedAt', 'asc').get();
-    const members = await Promise.all(snap.docs.map(async (doc) => {
+    const members = await Promise.all(snap.docs.map(async (doc): Promise<any> => {
       const data = doc.data();
 
       // Check whether this member is currently locked out from too many
@@ -57,7 +65,18 @@ export async function GET(request: NextRequest) {
         isLockedOut,
       };
     }));
-    return NextResponse.json({ members });
+
+    // Strip out anyone with Personal access (general members granted it,
+    // or admins who ARE Personal admins) when the viewer themselves is a
+    // non-Personal admin.
+    const visibleMembers = viewerIsRestrictedAdmin
+      ? members.filter((m: any) => {
+          const hasPersonal = m.role === 'admin' ? m.permissions.adminPersonalAccess : m.permissions.sectionAccess.includes('personal');
+          return !hasPersonal;
+        })
+      : members;
+
+    return NextResponse.json({ members: visibleMembers });
   } catch (err: any) {
     console.error('[members GET Error]', err);
     return NextResponse.json({ error: 'Failed to load members.' }, { status: 500 });
@@ -70,7 +89,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
   }
   try {
-    const { name, email, role, addedBy, sessionDurationHours } = await request.json();
+    const { name, email, role, addedBy, sessionDurationHours, adminPersonalAccess } = await request.json();
     const normalisedEmail = (email || '').trim().toLowerCase();
     const trimmedName = (name || '').trim();
 
@@ -98,6 +117,14 @@ export async function POST(request: NextRequest) {
     const validDuration = typeof sessionDurationHours === 'number' && sessionDurationHours > 0;
     const finalDuration = isSystemAdmin && validDuration ? sessionDurationHours : DEFAULT_SESSION_HOURS;
 
+    // Whether the CREATOR themselves has Personal access — only System
+    // Admin or an admin who already has Personal access can grant it to
+    // someone new. A non-Personal admin can still create members and
+    // admins, just never with Personal access, regardless of what they
+    // request — you can't hand out access you don't have yourself.
+    const creatorPerms = await getRequestPermissions(request);
+    const creatorHasPersonalAccess = isSystemAdmin || creatorPerms?.adminPersonalAccess === true;
+
     await ref.set({
       name: trimmedName,
       email: normalisedEmail,
@@ -105,6 +132,16 @@ export async function POST(request: NextRequest) {
       addedAt: new Date(),
       addedBy: addedBy || 'Admin',
       sessionDurationHours: finalDuration,
+      ...(role === 'admin'
+        ? { permissions: { adminPersonalAccess: creatorHasPersonalAccess ? adminPersonalAccess !== false : false } }
+        // New general members: Personal off, Others on by default —
+        // matches DEFAULT_PERMISSIONS, made explicit here so it's not
+        // just an implicit fallback. A non-Personal admin creating a
+        // general member can never grant Personal at creation either,
+        // since this is always the starting point regardless of who
+        // creates them — Personal is only ever granted afterward, by
+        // someone who has the standing to do so (enforced in PATCH).
+        : { permissions: { sectionAccess: ['others'] } }),
     });
 
     return NextResponse.json({ ok: true });
@@ -192,6 +229,37 @@ export async function PATCH(request: NextRequest) {
       }
       if (permissions.travelAiChat !== undefined) {
         merged.travelAiChat = !!permissions.travelAiChat;
+      }
+      if (permissions.sectionAccess !== undefined) {
+        if (!Array.isArray(permissions.sectionAccess) || !permissions.sectionAccess.every((s: any) => typeof s === 'string')) {
+          return NextResponse.json({ error: 'Invalid section access list.' }, { status: 400 });
+        }
+        // Can't grant Personal access to someone else if you don't have
+        // it yourself — same rule as creating a new Personal admin. Only
+        // blocks ADDING "personal" to the list; removing it (or leaving
+        // it unchanged) is always fine.
+        if (permissions.sectionAccess.includes('personal')) {
+          const actorIsSystemAdmin = await isSystemAdminRequest(request);
+          const actorPerms = await getRequestPermissions(request);
+          const actorHasPersonalAccess = actorIsSystemAdmin || actorPerms?.adminPersonalAccess === true;
+          if (!actorHasPersonalAccess) {
+            return NextResponse.json({ error: 'You do not have Personal access yourself, so you cannot grant it to someone else.' }, { status: 403 });
+          }
+        }
+        merged.sectionAccess = permissions.sectionAccess;
+      }
+      // Whether an admin has access to the Personal section — restricted
+      // to System Admin specifically, since this controls a privilege
+      // OTHER admins have, not just the caller's own settings. This is
+      // deliberately more restrictive than the rest of this block.
+      if (permissions.adminPersonalAccess !== undefined) {
+        if (!(await isSystemAdminRequest(request))) {
+          return NextResponse.json(
+            { error: 'Only the system Admin account can change an admin\'s Personal section access.' },
+            { status: 403 }
+          );
+        }
+        merged.adminPersonalAccess = !!permissions.adminPersonalAccess;
       }
       updates.permissions = merged;
     }

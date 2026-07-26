@@ -24,6 +24,7 @@ import { guessExpiryDateFromPdf } from '@/lib/pdfDateExtractor';
 import ImageEditor from '@/components/family/ImageEditor';
 import { convertImageToPdf, mergeImagesToPdf } from '@/lib/imageToPdf';
 import { syncOfflineDocs, isEligibleForOffline, isCached, getCachedBlob, OFFLINE_MAX_BYTES } from '@/lib/offlineCache';
+import { canViewSection } from '@/lib/permissions';
 import toast from 'react-hot-toast';
 import { format } from 'date-fns';
 
@@ -248,6 +249,7 @@ function DocCard({
         <div className="flex gap-2"><span>📅</span><span className="text-gray-600">{uploadedAt}</span></div>
         <div className="flex gap-2"><span>👤</span><span className="text-gray-600">{doc.uploadedBy}</span></div>
         <div className="flex gap-2"><span>👥</span><span className="text-gray-600">Related to {doc.relatedTo}</span></div>
+        {doc.subfolder && <div className="flex gap-2"><span>🗂️</span><span className="text-gray-600 truncate">{doc.subfolder}</span></div>}
         {doc.fileName && <div className="flex gap-2"><span>📁</span><span className="text-gray-500 truncate">{doc.fileName}</span></div>}
       </div>
 
@@ -308,11 +310,44 @@ function DocCard({
   );
 }
 
-export default function FamilyPage() {
+export default function MediaFilesPage() {
   const { user, permissions } = useAuth();
   const canUpload = user?.role === 'admin' || permissions?.docAccess === 'edit' || permissions?.docAccess === 'full';
   const canDelete = user?.role === 'admin' || permissions?.docAccess === 'full';
   const canDownload = user?.role === 'admin' || permissions?.docAccess === 'edit' || permissions?.docAccess === 'full';
+
+  // The full list of Media/Files sections (Personal, Others, and any
+  // admin-added ones), and which of them this member can actually see —
+  // admins always see all of them; general members are admin-configured
+  // per section from Access Control. A member only sees tabs for
+  // sections they actually have access to, never a disabled one for
+  // something they can't use.
+  const [allSections, setAllSections] = useState<{ id: string; name: string; icon: string }[]>([]);
+  const [sectionsLoaded, setSectionsLoaded] = useState(false);
+  const visibleSections = permissions
+    ? allSections.filter((s) => canViewSection(user?.role || '', permissions as any, s.name))
+    : [];
+  const [activeSection, setActiveSection] = useState<string>('others');
+
+  useEffect(() => {
+    fetch('/api/admin/media-sections')
+      .then((res) => res.json())
+      .then((data) => setAllSections(data.sections || []))
+      .catch(() => {})
+      .finally(() => setSectionsLoaded(true));
+  }, []);
+
+  // Once sections + permissions load, land on whichever section is
+  // actually accessible — defaults to "others" if available (matching
+  // how the single page worked for everyone before this split existed),
+  // otherwise whichever one the member does have.
+  useEffect(() => {
+    if (visibleSections.length === 0) return;
+    if (visibleSections.some((s) => s.name === activeSection)) return; // current selection still valid
+    const others = visibleSections.find((s) => s.name === 'others');
+    setActiveSection(others ? others.name : visibleSections[0].name);
+  }, [visibleSections.map((s) => s.name).join(',')]);
+
   const { uploads: videoUploads, startUpload: startVideoUpload } = useVideoUpload();
   // Most recent upload that's still in progress — mirrors the old
   // single-file inline progress bar, even though multiple uploads could
@@ -341,6 +376,7 @@ export default function FamilyPage() {
   const [categories, setCategories]       = useState<Category[]>([]);
   const [category, setCategory]           = useState<string>('');
   const [relatedTo, setRelatedTo]         = useState('');
+  const [subfolder, setSubfolder]         = useState('');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [showImageEditor, setShowImageEditor] = useState<number | null>(null); // index of the file being edited, or null
   const [convertingToPdf, setConvertingToPdf] = useState(false);
@@ -351,6 +387,11 @@ export default function FamilyPage() {
   const [formErrors, setFormErrors]       = useState<Record<string, string>>({});
   const [filterCategory, setFilterCategory] = useState('All');
   const [filterRelated, setFilterRelated]   = useState('All');
+  const [filterSubfolder, setFilterSubfolder] = useState('All');
+
+  // Avoids a stale subfolder filter from one section hiding everything
+  // when switching to the other, where that name may not even exist.
+  useEffect(() => { setFilterSubfolder('All'); }, [activeSection]);
   const [searchQuery, setSearchQuery]       = useState('');
   const [showCategoryManager, setShowCategoryManager] = useState(false);
   const [showDriveManager, setShowDriveManager] = useState(false);
@@ -470,7 +511,7 @@ export default function FamilyPage() {
     } else if (status === 'error') {
       toast.error(params.get('driveConnectMsg') || 'Failed to connect Drive account.');
     }
-    if (status) window.history.replaceState({}, '', '/family');
+    if (status) window.history.replaceState({}, '', '/media-files');
   }, []);
 
   const handleSuggestIcon = async () => {
@@ -651,7 +692,7 @@ export default function FamilyPage() {
     if (isAppointmentCategory && selectedFiles.length === 0) {
       try {
         await addDocMetadata({
-          docName, category, relatedTo,
+          docName, category, relatedTo, section: activeSection, subfolder: subfolder.trim() || null,
           uploadedBy: user?.name || 'Unknown',
           expiryDate: null,
           appointmentDateTime,
@@ -659,7 +700,7 @@ export default function FamilyPage() {
           fileName: null, mimeType: '', size: '', driveAccountId: 'default',
         });
         toast.success(`Appointment "${docName}" saved. Confirmation sent.`);
-        setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFiles([]); setShowImageEditor(null);
+        setDocName(''); setCategory(''); setRelatedTo(''); setSubfolder(''); setSelectedFiles([]); setShowImageEditor(null);
         setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
       } catch (err: any) {
         toast.error(err.message || 'Failed to save appointment.');
@@ -677,6 +718,8 @@ export default function FamilyPage() {
         docName: multiple ? `${docName} (${i + 1})` : docName,
         category,
         relatedTo,
+        section: activeSection,
+        subfolder: subfolder.trim() || undefined,
         expiryDate: expiryDate || null,
         appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
       });
@@ -686,7 +729,7 @@ export default function FamilyPage() {
         ? `${selectedFiles.length} uploads started — tracked at the bottom of your screen.`
         : `"${docName}" upload started — tracked at the bottom of your screen.`
     );
-    setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFiles([]); setShowImageEditor(null);
+    setDocName(''); setCategory(''); setRelatedTo(''); setSubfolder(''); setSelectedFiles([]); setShowImageEditor(null);
     setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
   };
 
@@ -717,6 +760,8 @@ export default function FamilyPage() {
         docName,
         category,
         relatedTo,
+        section: activeSection,
+        subfolder: subfolder.trim() || undefined,
         expiryDate: expiryDate || null,
         appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
       });
@@ -725,7 +770,7 @@ export default function FamilyPage() {
           ? `${images.length} images merged into one PDF — upload started, tracked at the bottom of your screen.`
           : `"${docName}" converted to PDF — upload started, tracked at the bottom of your screen.`
       );
-      setDocName(''); setCategory(''); setRelatedTo(''); setSelectedFiles([]); setShowImageEditor(null);
+      setDocName(''); setCategory(''); setRelatedTo(''); setSubfolder(''); setSelectedFiles([]); setShowImageEditor(null);
       setExpiryDate(''); setExpiryAutoFilled(false); setAppointmentDateTime('');
     } catch (err: any) {
       toast.error(err.message || 'Failed to convert image(s) to PDF.');
@@ -780,12 +825,36 @@ export default function FamilyPage() {
     }
   };
 
+  // Previously-used subfolder names within the CURRENT section only — lets
+  // the form offer "choose or create" via a simple datalist, without a
+  // separate API call, since docs is already scoped to what this member
+  // can see. A subfolder used only in Personal never appears as a
+  // suggestion while on the Others tab, and vice versa.
+  const availableSubfolders = Array.from(
+    new Set(
+      docs
+        .filter((d) => (d.section || 'personal') === activeSection && d.subfolder)
+        .map((d) => d.subfolder as string)
+    )
+  ).sort();
+
   const filteredDocs = docs.filter((doc) => {
+    if ((doc.section || 'personal') !== activeSection) return false;
+    if (filterSubfolder !== 'All' && (doc.subfolder || '') !== filterSubfolder) return false;
     if (filterCategory !== 'All' && doc.category !== filterCategory) return false;
     if (filterRelated !== 'All' && doc.relatedTo !== filterRelated) return false;
     if (searchQuery && !doc.docName.toLowerCase().includes(searchQuery.toLowerCase())) return false;
     return true;
   });
+
+  // Avoids a flash of "no access" for general members before their
+  // permissions have finished loading — admins never need to wait for
+  // this since their access is role-based, not permissions-based.
+  // Waits for BOTH permissions and the sections list to genuinely finish
+  // loading — these are two independent fetches, and being right about
+  // one while the other is still pending was exactly what caused the
+  // brief incorrect "No access yet" flash.
+  const readyToCheckAccess = permissions !== null && sectionsLoaded;
 
   return (
     <AppShell>
@@ -793,11 +862,39 @@ export default function FamilyPage() {
 
         {/* Header */}
         <div>
-          <h1 className="font-display text-3xl font-bold text-navy-700">Family</h1>
+          <h1 className="font-display text-3xl font-bold text-navy-700">Media/Files</h1>
           <p className="text-gray-500 font-body text-xs mt-1">
             📦 Google Drive · ⚡ Firestore real-time sync
           </p>
         </div>
+
+        {readyToCheckAccess && visibleSections.length === 0 ? (
+          <div className="text-center py-16 bg-white rounded-2xl shadow-card border border-gray-100">
+            <div className="text-5xl mb-3">🔒</div>
+            <p className="font-semibold text-gray-500">No access yet</p>
+            <p className="text-sm text-gray-400 mt-1">Ask your family admin to enable a Media/Files section for your account.</p>
+          </div>
+        ) : (
+        <>
+        {/* Section switcher — only shown when a member has more than one
+            section; someone with just one never sees a tab for anything
+            they don't have access to at all. Renders one button per
+            section this member can see, so an admin-added section shows
+            up here automatically with no code change. */}
+        {visibleSections.length > 1 && (
+          <div className="flex gap-2 bg-gray-100 p-1 rounded-xl w-fit flex-wrap">
+            {visibleSections.map((s) => (
+              <button
+                key={s.id}
+                onClick={() => setActiveSection(s.name)}
+                className={`px-4 py-2 rounded-lg text-sm font-semibold font-body transition-all capitalize
+                  ${activeSection === s.name ? 'bg-white text-navy-700 shadow-sm' : 'text-gray-500 hover:text-navy-600'}`}
+              >
+                {s.icon} {s.name}
+              </button>
+            ))}
+          </div>
+        )}
 
         {!isOnline && (
           <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
@@ -843,6 +940,26 @@ export default function FamilyPage() {
                 {memberNames.map(m => <option key={m} value={m}>{m}</option>)}
               </select>
               {formErrors.relatedTo && <p className="text-red-500 text-xs mt-1">⚠️ {formErrors.relatedTo}</p>}
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-700 mb-1 font-body">
+                Sub-folder <span className="text-gray-400 font-normal">(optional)</span>
+              </label>
+              <input
+                type="text"
+                list="subfolder-options"
+                value={subfolder}
+                onChange={(e) => setSubfolder(e.target.value)}
+                placeholder={`e.g. Mayukh's documents`}
+                maxLength={60}
+                className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm font-body outline-none focus:border-navy-500"
+              />
+              <datalist id="subfolder-options">
+                {availableSubfolders.map((sf) => <option key={sf} value={sf} />)}
+              </datalist>
+              <p className="text-xs text-gray-400 font-body mt-1">
+                Groups documents within {activeSection} — pick an existing one or type a new name. Leave blank for no sub-folder.
+              </p>
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-700 mb-1 font-body">Uploaded By</label>
@@ -1017,6 +1134,13 @@ export default function FamilyPage() {
               {memberNames.map(m => <option key={m} value={m}>{m}</option>)}
               <option value="All">All Members</option>
             </select>
+            {availableSubfolders.length > 0 && (
+              <select value={filterSubfolder} onChange={(e) => setFilterSubfolder(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-gray-200 text-sm font-body outline-none">
+                <option value="All">All Sub-folders</option>
+                {availableSubfolders.map(sf => <option key={sf} value={sf}>🗂️ {sf}</option>)}
+              </select>
+            )}
             {user?.role === 'admin' && (
               <button
                 onClick={() => setShowCategoryManager(v => !v)}
@@ -1232,7 +1356,7 @@ export default function FamilyPage() {
             <div className="text-5xl mb-3">📁</div>
             <p className="font-semibold text-gray-500">No documents found</p>
             <p className="text-sm text-gray-400 mt-1">
-              {docs.length === 0 ? 'Upload your first family document above.' : 'Try adjusting your filters.'}
+              {docs.length === 0 ? 'Upload your first document here.' : 'Try adjusting your filters.'}
             </p>
           </div>
         ) : (
@@ -1246,6 +1370,8 @@ export default function FamilyPage() {
               ))}
             </div>
           </div>
+        )}
+        </>
         )}
       </div>
     </AppShell>

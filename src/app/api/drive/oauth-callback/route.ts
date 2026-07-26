@@ -14,7 +14,7 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo';
 
 function redirectToFamily(origin: string, status: 'connected' | 'error', message?: string) {
-  const url = new URL('/family', origin);
+  const url = new URL('/media-files', origin);
   url.searchParams.set('driveConnect', status);
   if (message) url.searchParams.set('driveConnectMsg', message);
   return NextResponse.redirect(url);

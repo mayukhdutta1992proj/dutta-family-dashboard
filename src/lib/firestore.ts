@@ -158,6 +158,8 @@ export interface DocMetadata {
   id?:          string;
   docName:      string;
   category:     string;
+  section?:     string; // which Media/Files section this document belongs to
+  subfolder?:   string | null; // optional freeform sub-folder within that section
   relatedTo:    string;
   uploadedBy:   string;
   uploadedAt:   string | null;  // ISO string

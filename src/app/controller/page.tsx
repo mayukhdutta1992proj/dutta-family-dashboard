@@ -55,10 +55,10 @@ const CARDS: DashCard[] = [
     borderColor: 'border-emerald-200',
   },
   {
-    path: '/family',
-    icon: '👨‍👩‍👧',
-    title: 'Family',
-    desc: 'Documents, health records & appointments',
+    path: '/media-files',
+    icon: '📁',
+    title: 'Media/Files',
+    desc: 'Documents, photos, videos & appointments',
     adminOnly: false,
     color: 'bg-purple-600',
     hoverColor: 'hover:bg-purple-700',
@@ -87,8 +87,9 @@ const CARDS: DashCard[] = [
 ];
 
 export default function ControllerPage() {
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
   const router = useRouter();
+  const canViewPersonal = user?.role === 'admin' || (permissions?.sectionAccess || []).includes('personal');
 
   const handleCardClick = (card: DashCard) => {
     if (card.adminOnly && user?.role !== 'admin') {
@@ -168,9 +169,16 @@ export default function ControllerPage() {
         </div>
 
         {/* Quick info bar */}
-        <div className={`mt-8 grid grid-cols-2 ${user?.role === 'admin' ? 'md:grid-cols-4' : 'md:grid-cols-3'} gap-3`}>
+        <div className={`mt-8 grid grid-cols-2 gap-3
+          ${(() => {
+            const visibleCount = 2 + (user?.role === 'admin' ? 1 : 0) + (canViewPersonal ? 1 : 0);
+            return visibleCount >= 4 ? 'md:grid-cols-4' : visibleCount === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2';
+          })()}`}>
           {[
-            { label: 'Family Members', value: '4', icon: '👨‍👩‍👧' },
+            // Only shown to members with Personal access — this reveals a
+            // count of who's in the family, which is more than an Others-
+            // only member is meant to see.
+            ...(canViewPersonal ? [{ label: 'Family Members', value: '4', icon: '👨‍👩‍👧' }] : []),
             ...(user?.role === 'admin' ? [{ label: 'Budget Rule', value: '50/30/20', icon: '📊' }] : []),
             { label: 'Doc Storage', value: 'Google Drive', icon: '☁️' },
             { label: 'Your Role', value: user?.role === 'admin' ? 'Admin' : 'Member', icon: '🛡️' },

@@ -17,7 +17,7 @@ interface NavItem {
 const NAV: NavItem[] = [
   { path: '/controller', label: 'Home', icon: '🏠', adminOnly: false },
   { path: '/finance', label: 'Finance', icon: '💰', adminOnly: true },
-  { path: '/family', label: 'Family', icon: '👨‍👩‍👧', adminOnly: false },
+  { path: '/media-files', label: 'Media/Files', icon: '📁', adminOnly: false },
   { path: '/travel', label: 'Travel', icon: '✈️', adminOnly: false },
   { path: '/members', label: 'Members', icon: '👥', adminOnly: true },
 ];
@@ -179,11 +179,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Persistent chunked-upload indicator (photos + video) — stays visible across page
           navigation since it lives in the app shell, not a specific page.
-          Hidden specifically on /family, since that page shows its own
+          Hidden specifically on /media-files, since that page shows its own
           inline progress bar in the classic original spot instead — this
           avoids showing the same upload's progress twice at once.
           Only disappears if the browser tab is fully closed. */}
-      {uploads.length > 0 && pathname !== '/family' && (
+      {uploads.length > 0 && pathname !== '/media-files' && (
         <div className="fixed bottom-16 md:bottom-4 right-4 z-50 space-y-2 w-72">
           {uploads.map((u) => (
             <div key={u.id} className="bg-white rounded-xl shadow-lg border border-gray-200 p-3">

@@ -23,6 +23,27 @@ export async function getCategorySettings(categoryName: string): Promise<{ drive
   return { driveFolder: 'Other', excludeDefaultDrive: false };
 }
 
+// Media/Files sections are a dynamic, admin-managed list (like
+// categories) — this resolves a section's NAME to its actual Drive
+// folder name, so a newly-added section works correctly with no code
+// change needed.
+export async function getSectionSettings(sectionName: string): Promise<{ driveFolder: string }> {
+  try {
+    const db = getAdminDb();
+    const snap = await db.collection('media_sections')
+      .where('name', '==', sectionName)
+      .limit(1)
+      .get();
+    if (!snap.empty) {
+      const data = snap.docs[0].data();
+      return { driveFolder: data.driveFolder || sectionName };
+    }
+  } catch (err) {
+    console.warn('[getSectionSettings] lookup failed, falling back to the section name itself', err);
+  }
+  return { driveFolder: sectionName };
+}
+
 export async function getOrCreateFolder(
   accessToken: string,
   name: string,

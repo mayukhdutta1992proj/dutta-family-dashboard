@@ -57,6 +57,8 @@ export async function POST(request: NextRequest) {
     const docRef = await db.collection('family_docs').add({
       docName: pending.docName,
       category: pending.category,
+      section: pending.section,
+      subfolder: pending.subfolder || null,
       relatedTo: pending.relatedTo,
       uploadedBy: pending.uploaderName,
       expiryDate: pending.expiryDate,

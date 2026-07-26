@@ -6,7 +6,7 @@ import { loginAsSystemAdmin } from '../fixtures/test-users';
 test.describe('Family page', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsSystemAdmin(page);
-    await page.goto('/family');
+    await page.goto('/media-files');
   });
 
   test('category dropdown is populated (not empty) from Firestore', async ({ page }) => {

@@ -6,7 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 const ADMIN_ONLY_ROUTES  = ['/finance', '/members'];
-const PROTECTED_ROUTES   = ['/controller', '/finance', '/family', '/travel', '/members'];
+const PROTECTED_ROUTES   = ['/controller', '/finance', '/media-files', '/travel', '/members'];
 
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;

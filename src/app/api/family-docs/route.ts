@@ -8,7 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
 import { isAuthenticatedRequest, isAdminRequest, getSessionUser, getRequestPermissions, isSystemAdminRequest } from '@/lib/authGuard';
-import { canUpload, canDelete } from '@/lib/permissions';
+import { canUpload, canDelete, canViewSection, MediaSection } from '@/lib/permissions';
 import { sendEmail, emailWrapper } from '@/lib/email';
 import { getAppointmentRecipients, appointmentConfirmationEmail } from '@/lib/appointmentNotify';
 import { notifyFamilyOfUpload } from '@/lib/documentNotify';
@@ -17,17 +17,27 @@ export async function GET(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
+  const perms = await getRequestPermissions(request);
+  const sessionUser = await getSessionUser(request);
+  if (!perms) {
+    return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
   try {
     const db = getAdminDb();
     const snap = await db.collection('family_docs').orderBy('uploadedAt', 'desc').get();
-    const docs = snap.docs.map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        ...data,
-        uploadedAt: data.uploadedAt?.toDate?.().toISOString() || null,
-      };
-    });
+    const docs = snap.docs
+      .map((doc) => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          ...data,
+          uploadedAt: data.uploadedAt?.toDate?.().toISOString() || null,
+        };
+      })
+      // Enforced HERE, server-side — a member without access to a section
+      // never receives its documents in the response at all, regardless
+      // of anything the client does.
+      .filter((doc: any) => canViewSection(sessionUser?.role || '', perms, (doc.section || 'personal') as MediaSection));
     return NextResponse.json({ docs });
   } catch (err: any) {
     console.error('[family-docs GET Error]', err);
@@ -45,7 +55,7 @@ export async function POST(request: NextRequest) {
   }
   try {
     const body = await request.json();
-    const { docName, category, relatedTo, expiryDate, appointmentDateTime, viewURL, downloadURL, storagePath, fileName, mimeType, size, driveAccountId } = body;
+    const { docName, category, relatedTo, expiryDate, appointmentDateTime, viewURL, downloadURL, storagePath, fileName, mimeType, size, driveAccountId, section, subfolder } = body;
 
     // An appointment can exist as a pure calendar entry with NO attached
     // file (just a date/time + who it's for) — so for appointments, the
@@ -54,8 +64,11 @@ export async function POST(request: NextRequest) {
     const isAppointmentEntry = !!appointmentDateTime;
     const hasFile = !!(downloadURL && storagePath && fileName);
 
-    if (!docName || !category) {
-      return NextResponse.json({ error: 'Document name and category are required.' }, { status: 400 });
+    if (!docName || !category || !section) {
+      return NextResponse.json({ error: 'Document name, category, and section are required.' }, { status: 400 });
+    }
+    if (typeof section !== 'string' || !section.trim()) {
+      return NextResponse.json({ error: 'Invalid section.' }, { status: 400 });
     }
     if (!isAppointmentEntry && !hasFile) {
       return NextResponse.json({ error: 'Missing required document fields.' }, { status: 400 });
@@ -68,9 +81,15 @@ export async function POST(request: NextRequest) {
     const uploaderName = sessionUser?.name || 'Unknown';
     const isAdminUpload = sessionUser?.role === 'admin' && uploaderName === 'Admin';
 
+    // Same rule as the chunked upload path — can't add something into a
+    // section you can't even see.
+    if (!canViewSection(sessionUser?.role || '', postPerms, section as MediaSection)) {
+      return NextResponse.json({ error: `You do not have access to the ${section} section.` }, { status: 403 });
+    }
+
     const db = getAdminDb();
     const ref = await db.collection('family_docs').add({
-      docName, category, relatedTo: relatedTo || 'All',
+      docName, category, section, subfolder: subfolder || null, relatedTo: relatedTo || 'All',
       uploadedBy: uploaderName,
       expiryDate: expiryDate || null,
       appointmentDateTime: appointmentDateTime || null,
@@ -134,7 +153,7 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   try {
-    const { docId, category, offlineAvailable } = await request.json();
+    const { docId, category, offlineAvailable, section } = await request.json();
     if (!docId) {
       return NextResponse.json({ error: 'docId is required.' }, { status: 400 });
     }
@@ -159,12 +178,35 @@ export async function PATCH(request: NextRequest) {
       updates.category = category;
     }
 
+    // Section reassignment — also System Admin only. This physically
+    // moves nothing in Drive (the file stays where it is), it only
+    // changes which members can see the document going forward — a
+    // deliberate, rare correction action, not routine editing.
+    if (section !== undefined) {
+      if (!(await isSystemAdminRequest(request))) {
+        return NextResponse.json(
+          { error: 'Only the system Admin account can move a document between sections.' },
+          { status: 403 }
+        );
+      }
+      if (typeof section !== 'string' || !section.trim()) {
+        return NextResponse.json({ error: 'Invalid section.' }, { status: 400 });
+      }
+      updates.section = section;
+    }
+
     // Offline-availability flag — any admin can toggle this; it's a much
     // lighter-weight decision than re-filing a document's category, and
     // matches the general pattern for admin content management.
     if (offlineAvailable !== undefined) {
       if (!(await isAdminRequest(request))) {
         return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+      }
+      const patchSessionUser = await getSessionUser(request);
+      const patchPerms = await getRequestPermissions(request);
+      const docSection = snap.data()!.section || 'personal';
+      if (!patchPerms || !canViewSection(patchSessionUser?.role || '', patchPerms, docSection)) {
+        return NextResponse.json({ error: 'You do not have access to this document.' }, { status: 403 });
       }
       updates.offlineAvailable = !!offlineAvailable;
     }
@@ -186,6 +228,7 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
   }
   const delPerms = await getRequestPermissions(request);
+  const delSessionUser = await getSessionUser(request);
   if (!delPerms || !canDelete(delPerms)) {
     return NextResponse.json({ error: 'You do not have permission to delete documents.' }, { status: 403 });
   }
@@ -195,6 +238,13 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'docId is required.' }, { status: 400 });
     }
     const db = getAdminDb();
+    const docSnap = await db.collection('family_docs').doc(docId).get();
+    if (docSnap.exists) {
+      const docSection = docSnap.data()!.section || 'personal';
+      if (!canViewSection(delSessionUser?.role || '', delPerms, docSection)) {
+        return NextResponse.json({ error: 'You do not have access to this document.' }, { status: 403 });
+      }
+    }
     await db.collection('family_docs').doc(docId).delete();
     return NextResponse.json({ ok: true });
   } catch (err: any) {

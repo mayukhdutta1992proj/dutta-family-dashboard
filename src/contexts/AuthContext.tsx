@@ -32,6 +32,8 @@ export interface SessionUser {
 export interface UserPermissions {
   docAccess: 'view' | 'edit' | 'full';
   travelAiChat: boolean;
+  sectionAccess: string[];
+  adminPersonalAccess: boolean;
 }
 
 interface AuthContextType {

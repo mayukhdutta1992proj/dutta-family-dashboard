@@ -28,6 +28,8 @@ export interface StartVideoUploadInput {
   docName: string;
   category: string;
   relatedTo: string;
+  section: string;
+  subfolder?: string;
   expiryDate: string | null;
   appointmentDateTime: string | null;
 }
@@ -71,6 +73,8 @@ export function VideoUploadProvider({ children }: { children: ReactNode }) {
             docName: input.docName,
             category: input.category,
             relatedTo: input.relatedTo,
+            section: input.section,
+            subfolder: input.subfolder,
             expiryDate: input.expiryDate,
             appointmentDateTime: input.appointmentDateTime,
           }),

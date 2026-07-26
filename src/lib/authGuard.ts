@@ -97,11 +97,18 @@ export async function getRequestPermissions(request: NextRequest): Promise<impor
   const identity = await resolveIdentity(request);
   if (!identity) return null;
 
-  // Admins (System Admin sentinel included) → full access, no lookup needed.
-  if (identity.role === 'admin') return effectivePermissions('admin');
+  // The hardcoded System Admin sentinel has no Firestore record at all —
+  // genuinely nothing to look up, full access always.
+  if (identity.role === 'admin' && !identity.email) return effectivePermissions('admin');
 
   if (!identity.email) return effectivePermissions(identity.role);
 
+  // Real admins (Mayukh, or any other OTP-based admin) DO have a
+  // Firestore record, and it can carry a stored override — specifically
+  // adminPersonalAccess. This lookup used to be skipped entirely for any
+  // admin (a leftover from before that field existed, when admins truly
+  // had nothing worth reading from storage) — which meant a "non-Personal
+  // admin" always silently got treated as full-access anyway.
   try {
     const db = getAdminDb();
     const snap = await db.collection('authorised_users').doc(identity.email).get();
