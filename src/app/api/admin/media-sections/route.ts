@@ -17,7 +17,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
 import { isAuthenticatedRequest, isAdminRequest, isSystemAdminRequest, getSessionUser, getRequestPermissions } from '@/lib/authGuard';
 import { getDriveAccessToken } from '@/lib/googleDrive';
-import { getOrCreateFolder, getCategorySettings, getSectionSettings } from '@/lib/driveFolders';
+import { getOrCreateFolder, getCategorySettings, getSectionSettings, deleteFolderIfEmpty } from '@/lib/driveFolders';
 import { canViewSection } from '@/lib/permissions';
 
 export async function GET(request: NextRequest) {
@@ -138,6 +138,7 @@ export async function DELETE(request: NextRequest) {
 
     let processed = 0, failed = 0;
     const folderCache: Record<string, string> = {};
+    const sectionRootByAccount: Record<string, string> = {}; // accountId -> this section's OLD root folder ID, tracked for cleanup below
 
     for (const doc of docsSnap.docs) {
       const data = doc.data();
@@ -145,6 +146,15 @@ export async function DELETE(request: NextRequest) {
         if (data.storagePath) {
           const accountId = data.driveAccountId || 'default';
           const accessToken = await getDriveAccessToken(accountId);
+
+          // Track the OLD section's own root folder for this account too
+          // (separate from the category subfolder cache below), so it can
+          // be cleaned up once everything's been moved/deleted out of it.
+          if (!sectionRootByAccount[accountId]) {
+            const rootId = await getOrCreateFolder(accessToken, 'DuttaFamilyDashboard');
+            const { driveFolder: oldSectionFolder } = await getSectionSettings(sectionName);
+            sectionRootByAccount[accountId] = await getOrCreateFolder(accessToken, oldSectionFolder, rootId);
+          }
 
           if (action === 'delete') {
             // Permanently removes the file from Drive — irreversible.
@@ -185,6 +195,32 @@ export async function DELETE(request: NextRequest) {
       } catch (err) {
         console.error(`[media-sections DELETE] failed for doc ${doc.id}`, err);
         failed++;
+      }
+    }
+
+    // Clean up the old section's folder tree — but ONLY if every document
+    // was successfully processed. If anything failed, leave the folder in
+    // place rather than risk deleting stray content that a failed move
+    // never actually got out of it.
+    if (failed === 0) {
+      for (const [accountId, folderId] of Object.entries(sectionRootByAccount)) {
+        try {
+          const accessToken = await getDriveAccessToken(accountId);
+          // Category subfolders inside it are individually empty by now
+          // (their one-and-only files were moved/deleted above); clear
+          // those out first, then the section root itself.
+          const childRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`'${folderId}' in parents and trashed=false`)}&fields=files(id)&spaces=drive`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          const childData = await childRes.json();
+          for (const child of childData.files || []) {
+            await deleteFolderIfEmpty(accessToken, child.id);
+          }
+          await deleteFolderIfEmpty(accessToken, folderId);
+        } catch (err) {
+          console.warn('[media-sections DELETE] section folder cleanup failed (non-critical)', err);
+        }
       }
     }
 

@@ -7,6 +7,7 @@ import { isAuthenticatedRequest, getSessionUser, getRequestPermissions } from '@
 import { getDriveAccessToken, DEFAULT_ACCOUNT_ID } from '@/lib/googleDrive';
 import { canDelete, canViewSection } from '@/lib/permissions';
 import { getAdminDb } from '@/lib/firebaseAdmin';
+import { deleteFolderIfEmpty } from '@/lib/driveFolders';
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 
@@ -36,6 +37,19 @@ export async function DELETE(request: NextRequest) {
 
     const accessToken = await getDriveAccessToken(driveAccountId || DEFAULT_ACCOUNT_ID);
 
+    // Note the file's parent folder BEFORE deleting it — needed to check
+    // whether that folder is now empty afterward.
+    let parentFolderId: string | undefined;
+    try {
+      const parentRes = await fetch(`${DRIVE_FILES_URL}/${fileId}?fields=parents`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const parentData = await parentRes.json();
+      parentFolderId = (parentData.parents || [])[0];
+    } catch {
+      // Non-critical — if this fails we just skip the empty-folder cleanup below
+    }
+
     const res = await fetch(`${DRIVE_FILES_URL}/${fileId}`, {
       method:  'DELETE',
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -46,6 +60,10 @@ export async function DELETE(request: NextRequest) {
       const body = await res.text();
       throw new Error(`Drive delete failed (${res.status}): ${body}`);
     }
+
+    // The category folder this file lived in may now be empty — clean it
+    // up rather than leaving it sitting around with nothing inside.
+    if (parentFolderId) await deleteFolderIfEmpty(accessToken, parentFolderId);
 
     return NextResponse.json({ success: true });
   } catch (err: any) {

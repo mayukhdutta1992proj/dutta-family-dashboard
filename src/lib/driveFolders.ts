@@ -52,8 +52,15 @@ export async function getOrCreateFolder(
   const parentClause = parentId ? ` and '${parentId}' in parents` : '';
   const q = `name='${name}' and mimeType='application/vnd.google-apps.folder' and trashed=false${parentClause}`;
 
+  // orderBy=createdTime ensures that IF more than one folder with this
+  // name already exists in this parent (e.g. from a race between two
+  // near-simultaneous uploads both creating it for the first time at
+  // once — Drive doesn't enforce name uniqueness the way a normal
+  // filesystem does), everyone consistently converges on the SAME
+  // (oldest) folder going forward, rather than files spreading across
+  // duplicates depending on which one the API happened to return first.
   const searchRes = await fetch(
-    `${DRIVE_FILES_URL}?q=${encodeURIComponent(q)}&fields=files(id)&spaces=drive`,
+    `${DRIVE_FILES_URL}?q=${encodeURIComponent(q)}&fields=files(id,createdTime)&spaces=drive&orderBy=createdTime`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
   const searchData = await searchRes.json();
@@ -72,4 +79,28 @@ export async function getOrCreateFolder(
   const createData = await createRes.json();
   if (!createData.id) throw new Error(`Failed to create folder "${name}": ${JSON.stringify(createData)}`);
   return createData.id as string;
+}
+
+// Deletes a folder if (and only if) it currently has nothing inside it —
+// called after moving or deleting a file, so category/section/subfolder
+// folders don't accumulate as empty clutter in Drive once their last
+// document is gone. Silently does nothing if the folder still has
+// contents, doesn't exist, or the check fails — never blocks or fails
+// the calling operation over this cleanup step.
+export async function deleteFolderIfEmpty(accessToken: string, folderId: string): Promise<void> {
+  try {
+    const checkRes = await fetch(
+      `${DRIVE_FILES_URL}?q=${encodeURIComponent(`'${folderId}' in parents and trashed=false`)}&fields=files(id)&pageSize=1&spaces=drive`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    const checkData = await checkRes.json();
+    if (checkData.files?.length > 0) return; // still has something in it
+
+    await fetch(`${DRIVE_FILES_URL}/${folderId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  } catch (err) {
+    console.warn('[deleteFolderIfEmpty] cleanup check/delete failed, leaving folder in place', err);
+  }
 }

@@ -12,6 +12,8 @@ import { canUpload, canDelete, canViewSection, MediaSection } from '@/lib/permis
 import { sendEmail, emailWrapper } from '@/lib/email';
 import { getAppointmentRecipients, appointmentConfirmationEmail } from '@/lib/appointmentNotify';
 import { notifyFamilyOfUpload } from '@/lib/documentNotify';
+import { getDriveAccessToken } from '@/lib/googleDrive';
+import { getOrCreateFolder, getCategorySettings, getSectionSettings, deleteFolderIfEmpty } from '@/lib/driveFolders';
 
 export async function GET(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
@@ -174,6 +176,39 @@ export async function PATCH(request: NextRequest) {
           { error: 'Only the system Admin account can change a document\'s category.' },
           { status: 403 }
         );
+      }
+      // Physically move the file to the new category's Drive folder too —
+      // previously this only updated the Firestore record, leaving the
+      // actual file sitting in its old category's folder, out of sync
+      // with what the app now says.
+      const docData = snap.data()!;
+      if (docData.storagePath && docData.category !== category) {
+        try {
+          const accountId = docData.driveAccountId || 'default';
+          const accessToken = await getDriveAccessToken(accountId);
+          const rootId = await getOrCreateFolder(accessToken, 'DuttaFamilyDashboard');
+          const { driveFolder: sectionFolder } = await getSectionSettings(docData.section || 'personal');
+          const sectionId = await getOrCreateFolder(accessToken, sectionFolder, rootId);
+          const { driveFolder: newCategoryFolder } = await getCategorySettings(category);
+          const newFolderId = await getOrCreateFolder(accessToken, newCategoryFolder, sectionId);
+
+          const getRes = await fetch(`https://www.googleapis.com/drive/v3/files/${docData.storagePath}?fields=parents`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          const getData = await getRes.json();
+          const currentParents = (getData.parents || []).join(',');
+          const oldFolderId = (getData.parents || [])[0]; // for the emptiness check below, after the move
+          await fetch(
+            `https://www.googleapis.com/drive/v3/files/${docData.storagePath}?addParents=${newFolderId}&removeParents=${currentParents}`,
+            { method: 'PATCH', headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          // The old category folder may now be empty — clean it up rather
+          // than leaving it sitting around with nothing in it.
+          if (oldFolderId) await deleteFolderIfEmpty(accessToken, oldFolderId);
+        } catch (err) {
+          console.error('[family-docs PATCH] Failed to move file to new category folder in Drive', err);
+          return NextResponse.json({ error: 'Could not move the file in Google Drive. Category was not changed.' }, { status: 500 });
+        }
       }
       updates.category = category;
     }
