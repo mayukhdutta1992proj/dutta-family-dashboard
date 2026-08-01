@@ -1,12 +1,23 @@
 'use client';
 // src/components/media/DocumentViewerModal.tsx
 // ─────────────────────────────────────────────────────────────────────────────
-// A genuine in-app "view only" document viewer — renders PDF pages onto
-// canvas elements directly (via pdfjs-dist, already a dependency for the
+// A genuine in-app "view only" document viewer — renders PDF pages onto a
+// canvas directly (via pdfjs-dist, already a dependency for the
 // expiry-date scanner) and images via a plain <img>, rather than handing
 // the file off to the browser/OS (which is what caused the popup-blocking
 // and inconsistent-preview issues on mobile). Works identically online or
 // from an offline-cached blob, since it only ever needs the raw bytes.
+//
+// PDF pages render ONE AT A TIME onto a single reused canvas, with
+// Prev/Next navigation, rather than stacking every page into its own
+// permanent canvas. This isn't just a style choice — iOS Safari enforces
+// a hard cumulative canvas-memory ceiling (historically ~224–384MB
+// across every canvas alive on the page at once, on top of a ~16.7M
+// pixel limit per single canvas). A multi-page or high-resolution
+// scanned document could blow past that ceiling with every page rendered
+// simultaneously, even though desktop browsers don't enforce anything
+// similar — which is exactly why this failed only on mobile. Keeping at
+// most one page's canvas alive at a time sidesteps the limit entirely.
 //
 // Downloading is a deliberate, separate action (a button here), not
 // something that happens just from viewing.
@@ -24,12 +35,19 @@ interface DocumentViewerModalProps {
 
 const PDF_MIME = 'application/pdf';
 const IMAGE_MIME_PREFIX = 'image/';
+// Comfortably under iOS Safari's ~16.7M pixel single-canvas limit even
+// for a tall page — this is about rendering quality/legibility, not the
+// memory ceiling itself (that's handled by only ever having one canvas
+// alive, regardless of size).
+const MAX_RENDER_WIDTH = 900;
 
 export default function DocumentViewerModal({ blob, mimeType, docName, fileName, onClose }: DocumentViewerModalProps) {
-  const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<any>(null);
+  const [pageCount, setPageCount] = useState<number | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
   const [renderingPdf, setRenderingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const [imgUrl, setImgUrl] = useState<string | null>(null);
 
   const isPdf = mimeType === PDF_MIME;
@@ -44,13 +62,13 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
     return () => URL.revokeObjectURL(url);
   }, [blob, isImage]);
 
-  // PDFs — render every page onto its own canvas, stacked and scrollable.
+  // Load the PDF document once (cheap — just parses structure, doesn't
+  // render anything yet).
   useEffect(() => {
     if (!isPdf) return;
     let cancelled = false;
 
     (async () => {
-      setRenderingPdf(true);
       setPdfError(null);
       try {
         const pdfjsLib = await import('pdfjs-dist');
@@ -65,45 +83,56 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
         const arrayBuffer = await blob.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
         if (cancelled) return;
-        setPdfPageCount(pdf.numPages);
+        setPdfDoc(pdf);
+        setPageCount(pdf.numPages);
+        setCurrentPage(1);
+      } catch (err: any) {
+        if (!cancelled) setPdfError('Could not load this PDF for preview. Try downloading it instead.');
+        console.error('[DocumentViewerModal] PDF load failed', err);
+      }
+    })();
 
-        const container = containerRef.current;
-        if (!container) return;
-        container.innerHTML = '';
+    return () => { cancelled = true; };
+  }, [blob, isPdf]);
 
-        for (let i = 1; i <= pdf.numPages; i++) {
-          if (cancelled) return;
-          const page = await pdf.getPage(i);
-          // Fit to a comfortable reading width — recalculated per page in
-          // case pages have different native sizes.
-          const unscaled = page.getViewport({ scale: 1 });
-          const targetWidth = Math.min(container.clientWidth || 700, 900);
-          const scale = targetWidth / unscaled.width;
-          const viewport = page.getViewport({ scale });
+  // Renders ONLY the current page, onto the SAME reused canvas — the
+  // previous page's pixels are simply overwritten, so at most one
+  // page's worth of canvas memory is ever alive.
+  useEffect(() => {
+    if (!pdfDoc || !canvasRef.current) return;
+    let cancelled = false;
 
-          const canvas = document.createElement('canvas');
-          canvas.width = viewport.width;
-          canvas.height = viewport.height;
-          canvas.style.width = '100%';
-          canvas.style.maxWidth = `${viewport.width}px`;
-          canvas.style.display = 'block';
-          canvas.style.margin = '0 auto 12px';
-          canvas.style.boxShadow = '0 1px 4px rgba(0,0,0,0.15)';
-          container.appendChild(canvas);
+    (async () => {
+      setRenderingPdf(true);
+      setPdfError(null);
+      try {
+        const page = await pdfDoc.getPage(currentPage);
+        if (cancelled) return;
 
-          const ctx = canvas.getContext('2d');
-          if (ctx) await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+        const unscaled = page.getViewport({ scale: 1 });
+        const scale = Math.min(MAX_RENDER_WIDTH / unscaled.width, 1.5);
+        const viewport = page.getViewport({ scale });
+
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvas, canvasContext: ctx, viewport }).promise;
         }
       } catch (err: any) {
-        if (!cancelled) setPdfError('Could not render this PDF for preview. Try downloading it instead.');
-        console.error('[DocumentViewerModal] PDF render failed', err);
+        if (!cancelled) setPdfError('Could not render this page. Try downloading the document instead.');
+        console.error('[DocumentViewerModal] Page render failed', err);
       } finally {
         if (!cancelled) setRenderingPdf(false);
       }
     })();
 
     return () => { cancelled = true; };
-  }, [blob, isPdf]);
+  }, [pdfDoc, currentPage]);
 
   const handleDownload = () => {
     const url = URL.createObjectURL(blob);
@@ -129,7 +158,7 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 shrink-0">
           <div className="min-w-0">
             <p className="font-display font-bold text-navy-700 text-sm truncate">{docName}</p>
-            {isPdf && pdfPageCount && <p className="text-xs text-gray-400 font-body">{pdfPageCount} page{pdfPageCount > 1 ? 's' : ''}</p>}
+            {isPdf && pageCount && <p className="text-xs text-gray-400 font-body">Page {currentPage} of {pageCount}</p>}
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button onClick={handleDownload}
@@ -152,7 +181,7 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
           {isPdf && (
             <>
               {renderingPdf && (
-                <p className="text-center text-sm text-gray-400 font-body py-8">Rendering PDF…</p>
+                <p className="text-center text-sm text-gray-400 font-body py-2">Rendering…</p>
               )}
               {pdfError && (
                 <div className="text-center py-8">
@@ -163,7 +192,13 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
                   </button>
                 </div>
               )}
-              <div ref={containerRef} />
+              {!pdfError && (
+                <canvas
+                  ref={canvasRef}
+                  className="block mx-auto shadow"
+                  style={{ maxWidth: '100%', height: 'auto' }}
+                />
+              )}
             </>
           )}
 
@@ -179,6 +214,27 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
             </div>
           )}
         </div>
+
+        {/* Page navigation — PDFs with more than one page only */}
+        {isPdf && pageCount && pageCount > 1 && (
+          <div className="flex items-center justify-center gap-3 px-4 py-2.5 border-t border-gray-100 shrink-0">
+            <button
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              disabled={currentPage <= 1 || renderingPdf}
+              className="px-3 py-1.5 text-xs font-semibold font-body rounded-lg bg-navy-50 text-navy-700 border border-navy-200 disabled:opacity-40 hover:bg-navy-100 transition-colors"
+            >
+              ← Prev
+            </button>
+            <span className="text-xs text-gray-500 font-body">{currentPage} / {pageCount}</span>
+            <button
+              onClick={() => setCurrentPage((p) => Math.min(pageCount, p + 1))}
+              disabled={currentPage >= pageCount || renderingPdf}
+              className="px-3 py-1.5 text-xs font-semibold font-body rounded-lg bg-navy-50 text-navy-700 border border-navy-200 disabled:opacity-40 hover:bg-navy-100 transition-colors"
+            >
+              Next →
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

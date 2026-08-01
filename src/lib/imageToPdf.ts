@@ -7,11 +7,21 @@ import { jsPDF } from 'jspdf';
 function loadImage(file: File): Promise<{ dataUrl: string; width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const img = new Image();
-      img.onload = () => resolve({ dataUrl: reader.result as string, width: img.naturalWidth, height: img.naturalHeight });
-      img.onerror = reject;
       img.src = reader.result as string;
+      try {
+        // decode() is a stronger guarantee than the onload event alone —
+        // onload can fire before the image is fully decoded and safe to
+        // use in some browsers/cases, which is what "The deferred DOM
+        // Node could not be resolved to a valid node" points to: jsPDF
+        // (v4's stricter image handling, added for its own DoS fixes)
+        // being handed an image that looks loaded but isn't fully ready.
+        await img.decode();
+        resolve({ dataUrl: reader.result as string, width: img.naturalWidth, height: img.naturalHeight });
+      } catch (err) {
+        reject(err);
+      }
     };
     reader.onerror = reject;
     reader.readAsDataURL(file);
