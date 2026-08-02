@@ -39,3 +39,10 @@ Thumbs.db
 # Firebase
 .firebase/
 firebase-debug.log
+
+# AI agent instructions/context — local only, not checked into version control
+CLAUDE.md
+PROJECT_MEMORY.md
+
+# Real family documents used for local debugging — never commit real PII
+tests/fixtures/real-world-sample.pdf

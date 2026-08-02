@@ -1,14 +1,16 @@
-// src/middleware.ts
+// src/proxy.ts
 // DEF-002 FIX: Server-side route guard for /finance
 // Runs before page render — cannot be bypassed by direct URL.
 // Reads session cookie set by /api/auth/session after login.
+// Renamed from middleware.ts -> proxy.ts for Next.js 16 (the "middleware"
+// file convention is deprecated in favor of "proxy"); behavior unchanged.
 
 import { NextRequest, NextResponse } from 'next/server';
 
 const ADMIN_ONLY_ROUTES  = ['/finance', '/members'];
 const PROTECTED_ROUTES   = ['/controller', '/finance', '/media-files', '/travel', '/members'];
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   const sessionCookie = request.cookies.get('dutta_session');

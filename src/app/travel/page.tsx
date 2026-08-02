@@ -77,6 +77,7 @@ export default function TravelPage() {
   // lost — it's just never meant to persist across a different person's
   // session.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- clears this member's in-progress form fields when the signed-in user changes
     setDestination('');
     setFromLocation('');
     setMapQuery('');
@@ -367,7 +368,7 @@ export default function TravelPage() {
             🧳 Add Travel Expense
           </h3>
           <p className="text-gray-400 text-xs font-body mb-1">
-            Anyone in the family can add an amount here — it's added to a shared running total that everyone sees.
+            Anyone in the family can add an amount here — it&apos;s added to a shared running total that everyone sees.
           </p>
           {lastUpdatedBy && (
             <p className="text-gray-400 text-xs font-body mb-3">Last added by <strong>{lastUpdatedBy}</strong></p>

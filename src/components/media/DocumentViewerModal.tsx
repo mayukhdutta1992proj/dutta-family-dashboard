@@ -58,6 +58,7 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
   useEffect(() => {
     if (!isImage) return;
     const url = URL.createObjectURL(blob);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- derives the preview URL from the blob prop, revoked in the cleanup below
     setImgUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [blob, isImage]);
@@ -78,7 +79,7 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
         // left to the browser's implicit HTTP caching, which isn't
         // guaranteed to have kept a copy by the time we're offline,
         // especially in dev mode where static asset caching is unreliable.
-        pdfjsLib.GlobalWorkerOptions.workerSrc = await getPdfWorkerBlobUrl();
+        pdfjsLib.GlobalWorkerOptions.workerSrc = await getPdfWorkerBlobUrl(pdfjsLib.version);
 
         const arrayBuffer = await blob.arrayBuffer();
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
@@ -205,8 +206,8 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
           {!isPreviewable && (
             <div className="text-center py-12">
               <div className="text-4xl mb-3">📄</div>
-              <p className="text-sm text-gray-500 font-body mb-1">Preview isn't available for this file type.</p>
-              <p className="text-xs text-gray-400 font-body mb-4">Word, PowerPoint, and Excel files don't have a built-in browser preview — download to open it in the matching app.</p>
+              <p className="text-sm text-gray-500 font-body mb-1">Preview isn&apos;t available for this file type.</p>
+              <p className="text-xs text-gray-400 font-body mb-4">Word, PowerPoint, and Excel files don&apos;t have a built-in browser preview — download to open it in the matching app.</p>
               <button onClick={handleDownload}
                 className="px-4 py-2 text-sm font-semibold font-body rounded-lg bg-navy-700 text-white">
                 ⬇ Download

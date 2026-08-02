@@ -139,8 +139,12 @@ export async function guessExpiryDateFromPdf(file: File): Promise<string | null>
     const pdfjsLib = await import('pdfjs-dist');
     // Served from our own app (public/pdf.worker.min.mjs) rather than a
     // remote CDN — consistent with the offline document viewer, and
-    // avoids depending on a third-party CDN being reachable at all.
-    pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+    // avoids depending on a third-party CDN being reachable at all. The
+    // ?v= query string busts the route's immutable Cache-Control header
+    // on a pdfjs-dist version bump — without it, a browser that already
+    // cached the old worker would keep serving it forever and hard-fail
+    // with an API/worker version mismatch (see src/lib/offlineCache.ts).
+    pdfjsLib.GlobalWorkerOptions.workerSrc = `/pdf.worker.min.mjs?v=${pdfjsLib.version}`;
 
     const arrayBuffer = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;

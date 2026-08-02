@@ -74,6 +74,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const wasOfflineRef = useRef(false);
 
+  // Registers the app-shell service worker (public/sw.js) — this is what
+  // lets the app cold-launch with zero network at all (reopened from the
+  // home screen while offline, or after the browser's HTTP cache was
+  // cleared), so the localStorage-based session restore below actually
+  // gets a chance to run. Does not affect which documents are viewable
+  // offline — that's still entirely src/lib/offlineCache.ts's job.
+  useEffect(() => {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {
+        // Non-fatal — the app still works fully online without it, and
+        // still keeps today's "already logged in, cache still warm from
+        // the browser's own HTTP cache" offline behavior either way.
+      });
+    }
+  }, []);
+
   useEffect(() => {
     // localStorage survives a full close/reopen (unlike sessionStorage),
     // which is what lets an already-logged-in member reopen the app while
@@ -82,6 +98,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const stored = localStorage.getItem('adminSession');
     if (stored) {
       try {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage isn't available during SSR, so the stored session is read and restored post-mount
         setUser(JSON.parse(stored));
       } catch {
         localStorage.removeItem('adminSession');

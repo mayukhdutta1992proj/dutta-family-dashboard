@@ -121,7 +121,7 @@ export default function ControllerPage() {
             {greeting()}, {user?.name}! 👋
           </h1>
           <p className="text-gray-500 font-body mt-1">
-            Here's everything your family needs in one place.
+            Here&apos;s everything your family needs in one place.
           </p>
           <div className="mt-3 inline-flex items-center gap-2 bg-gold-100 border border-gold-400/30 px-4 py-1.5 rounded-full">
             <span className="text-sm font-body text-gold-500 font-medium">

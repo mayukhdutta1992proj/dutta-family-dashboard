@@ -112,6 +112,7 @@ export default function AccessControlPage() {
     }
   };
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- fetches members and sections on mount
   useEffect(() => { loadMembers(); loadSections(); }, []);
 
   const handleAddSection = async () => {
@@ -372,7 +373,7 @@ export default function AccessControlPage() {
             )}
             {role === 'admin' && !viewerHasPersonalAccess && (
               <p className="text-xs text-gray-400 font-body -mt-2">
-                This admin will be created without Personal access — you can't grant access you don't have yourself.
+                This admin will be created without Personal access — you can&apos;t grant access you don&apos;t have yourself.
               </p>
             )}
             <div className="flex gap-2 pt-1">
@@ -396,7 +397,7 @@ export default function AccessControlPage() {
         <div className="bg-white rounded-2xl shadow-card border border-gray-100 p-5">
           <h3 className="font-display font-bold text-navy-700 text-sm mb-1">Media/Files sections</h3>
           <p className="text-xs text-gray-400 font-body mb-3">
-            Personal and Others exist by default. Add more if your family needs additional separate folders (e.g. "Kids", "Legal") — each gets its own Google Drive folder, just like Personal and Others.
+            Personal and Others exist by default. Add more if your family needs additional separate folders (e.g. &quot;Kids&quot;, &quot;Legal&quot;) — each gets its own Google Drive folder, just like Personal and Others.
           </p>
           <div className="flex gap-2">
             <input type="text" value={newSectionName} onChange={(e) => setNewSectionName(e.target.value)}
@@ -431,7 +432,7 @@ export default function AccessControlPage() {
                   {removingSectionId === s.id && (
                     <div className="mt-1 mb-1 bg-red-50 border border-red-100 rounded-xl p-3 space-y-2">
                       <p className="text-xs text-red-600 font-body">
-                        What should happen to the documents currently in "{s.name}"?
+                        What should happen to the documents currently in &quot;{s.name}&quot;?
                       </p>
                       <div className="flex gap-2">
                         <button onClick={() => setRemoveAction('merge')}
@@ -456,7 +457,7 @@ export default function AccessControlPage() {
                       )}
                       {removeAction === 'delete' && (
                         <p className="text-[11px] text-red-500 font-body">
-                          ⚠️ This permanently deletes every file in "{s.name}" from Google Drive too. This cannot be undone.
+                          ⚠️ This permanently deletes every file in &quot;{s.name}&quot; from Google Drive too. This cannot be undone.
                         </p>
                       )}
                       <button onClick={() => handleRemoveSection(s)} disabled={processingRemoval}
@@ -496,7 +497,7 @@ export default function AccessControlPage() {
               : members;
 
             if (filteredMembers.length === 0) {
-              return <div className="text-center py-12 text-gray-400 font-body">No members match "{searchQuery}".</div>;
+              return <div className="text-center py-12 text-gray-400 font-body">No members match &quot;{searchQuery}&quot;.</div>;
             }
 
             return (
@@ -676,7 +677,7 @@ export default function AccessControlPage() {
                           {busy ? '…' : '🔌 Force logout'}
                         </button>
                         <p className="text-[11px] text-gray-400 font-body mt-0.5">
-                          Signs them out of any device they're currently logged in on. They can log back in immediately — this doesn't remove their access.
+                          Signs them out of any device they&apos;re currently logged in on. They can log back in immediately — this doesn&apos;t remove their access.
                         </p>
                       </div>
                     </div>

@@ -3,7 +3,7 @@
 // Firebase Admin SDK — SERVER-ONLY. Never import this in a 'use client' file.
 // Used by API routes to write/read the otp_codes collection with full
 // privileges, bypassing Firestore security rules (which block client access
-// to otp_codes entirely — see firestore.rules).
+// to otp_codes entirely — see firebase/firestore.rules).
 //
 // Setup: Firebase Console → Project Settings → Service Accounts →
 //        Generate new private key → copy client_email + private_key into

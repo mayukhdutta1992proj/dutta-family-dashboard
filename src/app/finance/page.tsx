@@ -78,6 +78,7 @@ export default function FinancePage() {
   // overwriting the sliders mid-drag with the last saved value.
   useEffect(() => {
     let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the loading flag before an in-flight fetch for the newly selected month/year
     setDataLoaded(false);
     getFinanceData(viewMonth, viewYear).then((data) => {
       if (cancelled) return;

@@ -199,7 +199,7 @@ export default function LoginPage() {
           <div>
             <h2 className="font-display text-xl font-bold text-navy-700">Welcome back, {user.name}!</h2>
             <p className="text-gray-500 text-sm font-body mt-1">
-              You're already signed in on this device.
+              You&apos;re already signed in on this device.
             </p>
           </div>
           <button
@@ -264,7 +264,7 @@ export default function LoginPage() {
                   <div>
                     <h2 className="font-display text-xl font-bold text-navy-700 mb-1">Welcome back</h2>
                     <p className="text-gray-500 text-sm font-body">
-                      Enter your registered Gmail. We'll send a 6-digit login code.
+                      Enter your registered Gmail. We&apos;ll send a 6-digit login code.
                     </p>
                   </div>
                   <div>
@@ -325,7 +325,7 @@ export default function LoginPage() {
                     {verifying ? 'Verifying…' : 'Verify & Login →'}
                   </button>
                   <p className="text-xs text-gray-400 font-body text-center">
-                    Didn't receive it?{' '}
+                    Didn&apos;t receive it?{' '}
                     <button onClick={sendOTP} disabled={sending}
                       className="text-blue-500 underline hover:text-blue-700 disabled:opacity-50">
                       Resend code

@@ -26,7 +26,15 @@ export default defineConfig({
   },
 
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    // Desktop suite — runs everything under ./tests EXCEPT tests/mobile,
+    // so the everyday `npx playwright test` stays fast. Mobile checks are
+    // opt-in via `npm run test:mobile` (see package.json).
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] }, testIgnore: '**/mobile/**' },
+    // WebKit is the closest free, cross-platform approximation to iOS
+    // Safari's rendering engine (real WebKit, not Chromium faking a
+    // viewport) — the best available without a Mac/real device.
+    { name: 'mobile-webkit', use: { ...devices['iPhone 14'] }, testDir: './tests/mobile' },
+    { name: 'mobile-chromium', use: { ...devices['Pixel 7'] }, testDir: './tests/mobile' },
   ],
 
   // Automatically starts the Next.js dev server before tests, if not

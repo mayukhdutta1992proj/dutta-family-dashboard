@@ -4,16 +4,23 @@ const nextConfig = {
     serverActions: { allowedOrigins: ['localhost:3000'] }
   },
   images: {
-    domains: [
-      'drive.google.com',
-      'lh3.googleusercontent.com',
+    remotePatterns: [
+      { protocol: 'https', hostname: 'drive.google.com' },
+      { protocol: 'https', hostname: 'lh3.googleusercontent.com' },
     ]
   },
-  webpack: (config) => {
+  turbopack: {
     // pdfjs-dist (used client-side for PDF expiry-date scanning) optionally
     // references the 'canvas' package for Node-side rendering, which we
     // never use — we only extract text in the browser. Without this,
-    // webpack tries to bundle 'canvas' (a native addon) and fails.
+    // Turbopack tries to bundle 'canvas' (a native addon) and fails.
+    resolveAlias: {
+      canvas: './empty-module.js',
+    },
+  },
+  // Kept for anyone building with `next build --webpack`; Turbopack (the
+  // default since Next 16) uses the `turbopack.resolveAlias` above instead.
+  webpack: (config) => {
     config.resolve.alias.canvas = false;
     return config;
   },

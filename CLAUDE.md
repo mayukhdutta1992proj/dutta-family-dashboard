@@ -4,7 +4,7 @@ Instructions for any AI agent (Claude Code or similar) working on this repositor
 
 ## What this is
 
-Dutta Family Dashboard — a private multi-user family app (documents, shared travel savings, finance tracking). Next.js 14 + Firestore (server-only) + Google Drive + Gemini AI. Running cost is ₹0/month; keep it that way — don't introduce paid services without flagging it explicitly first.
+Dutta Family Dashboard — a private multi-user family app (documents, shared travel savings, finance tracking). Next.js 16 (App Router, Turbopack) + Firestore (server-only) + Google Drive + Gemini AI. Running cost is ₹0/month; keep it that way — don't introduce paid services without flagging it explicitly first.
 
 **Stable production URL:** `https://dutta-family-dashboard.vercel.app` — never reference or test against a deployment-hash URL.
 
@@ -28,7 +28,23 @@ Dutta Family Dashboard — a private multi-user family app (documents, shared tr
 
 9. **The pdf.js worker must be served from `public/pdf.worker.min.mjs` (local), not an external CDN**, and it's explicitly cached via the Cache API in `src/lib/offlineCache.ts` — not left to implicit browser HTTP caching. Both were real, separate bugs. Don't revert either.
 
-10. **Before upgrading any dependency, check whether the specific advisory actually applies to how this app uses it** (client-side vs. server/Node.js build, which methods are actually called) before treating severity as the only signal — but still prefer upgrading when a fix is confirmed low-risk (check the package's own changelog/advisory for an explicit "no other breaking changes" note, as jsPDF's did).
+10. **Before upgrading any dependency, check whether the specific advisory actually applies to how this app uses it** (client-side vs. server/Node.js build, which methods are actually called) before treating severity as the only signal — but still prefer upgrading when a fix is confirmed low-risk (check the package's own changelog/advisory for an explicit "no other breaking changes" note, as jsPDF's did). Also check the package's `engines`/peer-dependency requirements against this project's actual Node version (CI and Vercel) before picking a target version — `firebase-admin` is deliberately capped at 13.x, not the true latest, because 14.x requires Node ≥22 and this project is on Node 20 (see `PROJECT_MEMORY.md` §11).
+
+11. **This app runs on Next.js 16 with Turbopack, not webpack — a `webpack()` function in `next.config.js` is not read by a normal build.** Bundler-level fixes (like the `canvas` alias `pdfjs-dist` needs) must also be set under `turbopack.resolveAlias`, pointed at a stub module (see `empty-module.js`). Don't add a webpack-only fix and assume it applies.
+
+12. **`next lint` doesn't exist in Next 16 — `npm run lint` runs `eslint .` directly**, using the flat config in `eslint.config.mjs` (required by ESLint 9, which `eslint-config-next` 16.x itself requires). `next build` also no longer runs ESLint as part of the build — a clean `npm run build` does **not** mean lint is clean; run `npm run lint` separately.
+
+13. **The auth-gating file is `src/proxy.ts` (exporting a function named `proxy`), not `middleware.ts`.** Next 16 renamed the file convention; don't recreate `middleware.ts` — it won't run.
+
+14. **`npm audit fix --force`'s suggested fix is not automatically correct — check what it's actually proposing before running it.** It has suggested downgrading `next` to 9.3.3 and `firebase-admin` to 10.3.0 to "fix" vulnerabilities that are nested transitive dependencies of the current versions, not real advisories against them. When a vulnerable package is pinned/capped inside another package's own dependency tree (e.g. `next@16.2.12` bundling `postcss@8.4.31`), the correct fix is a scoped `overrides` entry in `package.json` (e.g. `"overrides": { "next": { "postcss": "^8.5.6" } }` — a bare top-level override conflicts if the package is also a direct dependency), followed by a **full** `rm -rf node_modules package-lock.json && npm install` — a partial reinstall leaves the stale nested copy in place.
+
+15. **This app does not use Firebase Auth, Firebase Storage, or Firebase Hosting — don't reintroduce config for any of them.** `storage.rules` and the `storage`/`hosting` keys in `firebase.json` were removed (2026-08-02) because they described a superseded architecture (Firebase Auth-gated Storage rules with hardcoded family emails; Hosting pointed at `.next`). The real setup: auth is custom OTP (rule 4 above), file storage is Google Drive API (`src/lib/driveFolders.ts`, `src/lib/googleDrive.ts`), and hosting is Vercel. `firebase.json` should only ever contain `firestore` config.
+
+16. **Firestore config lives in `firebase/`, not the project root.** `firestore.rules` and `firestore.indexes.json` moved to `firebase/firestore.rules` / `firebase/firestore.indexes.json` (2026-08-02); `firebase.json`'s paths were updated to match. Don't recreate copies at the root.
+
+17. **This project uses a 2-step delivery model — don't touch `D:\Family-Final\dutta-dashboard` for routine work.** All fixes, redos, trials, and testing happen in the working copy (`C:\Users\Mayuk\Downloads\New folder\dutta-dashboard`, not a git repo). Only move changes to `D:\Family-Final\dutta-dashboard` (the real git repo / Vercel deploy source) once they're prod-ready and the user explicitly confirms — log every such move as a numbered entry in `TRANSPORT_LOG.md`. See `PROJECT_MEMORY.md` §10.
+
+18. **`public/sw.js` (the app-shell offline-relaunch service worker) must never intercept Next.js's internal RSC fetches.** Client-side navigation re-fetches the same page URL with different headers requesting an RSC payload, not full HTML — matching same-origin GETs by URL alone (instead of `request.mode === 'navigate'` specifically) catches those too and silently corrupts client-side routing, breaking *normal online navigation*, not just the offline case. Keep interception scoped to real navigations + `/_next/static/*` only. See `PROJECT_MEMORY.md` §12.
 
 ## Before writing code
 
@@ -38,7 +54,8 @@ Dutta Family Dashboard — a private multi-user family app (documents, shared tr
 ## Before finishing any change
 
 - Run `npm run build` — this project has hit real TypeScript inference issues on Firestore spreads before; don't assume a change compiles.
-- If Playwright tests exist for the area touched (`tests/e2e/`), run them.
+- Run `npm run lint` separately — it is not part of `npm run build` on Next 16 (see rule 12).
+- If Playwright tests exist for the area touched (`tests/e2e/`), run them. Note: the suite is not safely repeatable back-to-back against the real Firebase project without clearing OTP lockout state first (see `PROJECT_MEMORY.md` §12).
 - Update `PROJECT_MEMORY.md` if the change is architecturally significant (new data model field, new core rule, a bug worth remembering) — keep it current, not just this file.
 
 ## Deployment

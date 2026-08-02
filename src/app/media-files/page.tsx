@@ -97,6 +97,7 @@ function DocCard({
     if (doc.offlineAvailable) {
       isCached(doc).then(setCachedHere);
     } else {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the offline-cached flag when this doc no longer has offline availability
       setCachedHere(false);
     }
   }, [doc.offlineAvailable, doc.id]);
@@ -149,6 +150,7 @@ function DocCard({
 
   const expiryStatus = (() => {
     if (!doc.expiryDate) return null;
+    // eslint-disable-next-line react-hooks/purity -- deliberately wall-clock-relative "days left" display text, recomputed on every render by design
     const daysLeft = Math.ceil((new Date(doc.expiryDate).getTime() - Date.now()) / 86400000);
     const formatted = format(new Date(doc.expiryDate), 'dd MMM yyyy');
     if (daysLeft < 0) return { label: `🔴 Expired ${formatted}`, cls: 'bg-red-100 text-red-700' };
@@ -162,6 +164,7 @@ function DocCard({
     if (!doc.appointmentDateTime) return null;
     const apptDate = new Date(doc.appointmentDateTime);
     const formatted = format(apptDate, 'dd MMM yyyy, hh:mm a');
+    // eslint-disable-next-line react-hooks/purity -- deliberately wall-clock-relative "is past" display text, recomputed on every render by design
     const isPast = apptDate.getTime() < Date.now();
     return {
       label: isPast ? `✓ Appointment was ${formatted}` : `📅 Appointment: ${formatted}`,
@@ -358,6 +361,7 @@ export default function MediaFilesPage() {
     if (visibleSections.length === 0) return;
     if (visibleSections.some((s) => s.name === activeSection)) return; // current selection still valid
     const others = visibleSections.find((s) => s.name === 'others');
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- lands on a valid section once permissions/sections finish loading
     setActiveSection(others ? others.name : visibleSections[0].name);
   }, [visibleSections.map((s) => s.name).join(',')]);
 
@@ -374,6 +378,7 @@ export default function MediaFilesPage() {
   // Tracks connectivity so document cards know whether to use the live
   // Drive viewer or fall back to whatever's been cached on this device.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- navigator.onLine isn't available during SSR, so the real value is read post-mount
     setIsOnline(navigator.onLine);
     const goOnline = () => setIsOnline(true);
     const goOffline = () => setIsOnline(false);
@@ -404,6 +409,7 @@ export default function MediaFilesPage() {
 
   // Avoids a stale subfolder filter from one section hiding everything
   // when switching to the other, where that name may not even exist.
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- resets the subfolder filter whenever the active section changes
   useEffect(() => { setFilterSubfolder('All'); }, [activeSection]);
   const [searchQuery, setSearchQuery]       = useState('');
   const [showCategoryManager, setShowCategoryManager] = useState(false);
@@ -448,6 +454,7 @@ export default function MediaFilesPage() {
     }
   };
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- fetches categories and member names on mount
   useEffect(() => { loadCategories(); loadMemberNames(); }, []);
 
   const loadDriveAccounts = async () => {
@@ -519,6 +526,7 @@ export default function MediaFilesPage() {
     if (status === 'connected') {
       const msg = params.get('driveConnectMsg');
       toast.success(`Connected new Drive account${msg ? `: ${msg}` : ''}!`);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- opens the Drive manager after returning from the OAuth redirect, read once from the URL on mount
       setShowDriveManager(true);
       loadDriveAccounts();
     } else if (status === 'error') {
@@ -609,7 +617,9 @@ export default function MediaFilesPage() {
   // goes offline, rather than only becoming available after their first
   // successful PDF view (which itself requires being online at that exact
   // moment, defeating the purpose).
-  useEffect(() => { getPdfWorkerBlobUrl().catch(() => {}); }, []);
+  useEffect(() => {
+    import('pdfjs-dist').then((pdfjsLib) => getPdfWorkerBlobUrl(pdfjsLib.version)).catch(() => {});
+  }, []);
 
   const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB per file — applies to every file type now
 
@@ -918,9 +928,9 @@ export default function MediaFilesPage() {
 
         {!isOnline && (
           <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
-            <p className="text-sm font-semibold font-body text-amber-700">📡 You're offline</p>
+            <p className="text-sm font-semibold font-body text-amber-700">📡 You&apos;re offline</p>
             <p className="text-xs text-amber-600 font-body mt-0.5">
-              Showing documents cached on this device. Only files an admin marked "available offline" — and that this device already opened while connected — can be viewed right now. Uploading, editing, and deleting are unavailable until you're back online.
+              Showing documents cached on this device. Only files an admin marked &quot;available offline&quot; — and that this device already opened while connected — can be viewed right now. Uploading, editing, and deleting are unavailable until you&apos;re back online.
             </p>
           </div>
         )}
@@ -1000,7 +1010,7 @@ export default function MediaFilesPage() {
                 <p className="text-xs text-blue-500 font-body mt-1 animate-pulse">🔍 Scanning PDF for an expiry date…</p>
               )}
               {expiryAutoFilled && !scanningPdf && (
-                <p className="text-xs text-emerald-600 font-body mt-1">✓ Auto-detected from the PDF — please verify it's correct.</p>
+                <p className="text-xs text-emerald-600 font-body mt-1">✓ Auto-detected from the PDF — please verify it&apos;s correct.</p>
               )}
               {expiryDate && (
                 <p className="text-xs text-gray-400 font-body mt-1">
@@ -1022,7 +1032,7 @@ export default function MediaFilesPage() {
                 />
                 {formErrors.appointmentDateTime && <p className="text-red-500 text-xs mt-1">⚠️ {formErrors.appointmentDateTime}</p>}
                 <p className="text-xs text-gray-400 font-body mt-1">
-                  The uploader and "Related To" member get a confirmation now, and a reminder on the day.
+                  The uploader and &quot;Related To&quot; member get a confirmation now, and a reminder on the day.
                 </p>
               </div>
             )}
@@ -1094,7 +1104,7 @@ export default function MediaFilesPage() {
               ))}
               {selectedFiles.length > 1 && (
                 <p className="text-[11px] text-gray-400 font-body">
-                  {selectedFiles.length} files selected — each uploads as its own document, unless you use "Convert to PDF" below to merge the images into one.
+                  {selectedFiles.length} files selected — each uploads as its own document, unless you use &quot;Convert to PDF&quot; below to merge the images into one.
                 </p>
               )}
             </div>
@@ -1236,7 +1246,7 @@ export default function MediaFilesPage() {
                 </select>
               </div>
               <p className="text-[11px] text-gray-400 font-body mt-1">
-                Type a name, then tap ✨ for an AI-suggested icon — e.g. "Passport" → 🛂 instead of a generic page icon.
+                Type a name, then tap ✨ for an AI-suggested icon — e.g. &quot;Passport&quot; → 🛂 instead of a generic page icon.
               </p>
               <label className="flex items-center gap-2 mt-2.5 cursor-pointer">
                 <input type="checkbox" checked={newCatExcludeDefault} onChange={(e) => setNewCatExcludeDefault(e.target.checked)}
@@ -1291,7 +1301,7 @@ export default function MediaFilesPage() {
                       <p className="text-[11px] text-gray-400 font-body mb-1.5 truncate">{acc.accountEmail}</p>
                       {!acc.ok && canDisconnect && (
                         <p className="text-[11px] text-red-500 font-body mb-1.5">
-                          ⚠️ Can't reach this account — its access may have expired. Try Reconnect below.
+                          ⚠️ Can&apos;t reach this account — its access may have expired. Try Reconnect below.
                         </p>
                       )}
                       <div className="h-1.5 bg-gray-200 rounded-full overflow-hidden mb-1.5">

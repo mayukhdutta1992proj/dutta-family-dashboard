@@ -44,7 +44,7 @@ test.describe('Family page', () => {
     const fileInput = page.locator('input[type="file"]');
     await fileInput.setInputFiles(path.join(__dirname, '../fixtures/sample.pdf'));
 
-    await page.getByRole('button', { name: /^upload to google drive$/i }).click();
+    await page.getByRole('button', { name: /upload to google drive/i }).click();
     await expect(page.getByText(docName)).toBeVisible({ timeout: 20_000 });
   });
 

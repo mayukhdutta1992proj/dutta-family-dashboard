@@ -38,6 +38,7 @@ export default function ImageEditor({ file, onApply, onCancel }: ImageEditorProp
   // Load the file into an <img> to read its natural dimensions
   useEffect(() => {
     const url = URL.createObjectURL(file);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- derives the preview URL from the file prop, revoked in the cleanup below
     setImgUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
@@ -67,6 +68,7 @@ export default function ImageEditor({ file, onApply, onCancel }: ImageEditorProp
     e.preventDefault();
     (e.target as Element).setPointerCapture(e.pointerId);
     setDragMode(mode);
+    // eslint-disable-next-line react-hooks/refs -- this runs inside a pointerdown event handler, not during render
     dragStart.current = { mouseX: e.clientX, mouseY: e.clientY, box: { ...crop } };
   };
 
