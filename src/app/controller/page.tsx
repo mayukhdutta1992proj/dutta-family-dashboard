@@ -6,6 +6,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, Suspense } from 'react';
 import toast from 'react-hot-toast';
+import { offlineSafeNavigate } from '@/lib/offlineSafeNavigate';
 
 // DEF-002 FIX: Must be in its own component wrapped in Suspense
 // because useSearchParams() requires a Suspense boundary in Next.js 14
@@ -97,7 +98,7 @@ export default function ControllerPage() {
       return;
     }
     if (card.path !== '/controller') {
-      router.push(card.path);
+      offlineSafeNavigate(router, card.path);
     }
   };
 

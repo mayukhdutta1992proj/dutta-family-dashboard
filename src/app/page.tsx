@@ -4,6 +4,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
+import { offlineSafeNavigate } from '@/lib/offlineSafeNavigate';
 import toast from 'react-hot-toast';
 
 type LoginTab = 'otp' | 'admin';
@@ -203,7 +204,7 @@ export default function LoginPage() {
             </p>
           </div>
           <button
-            onClick={() => router.replace('/controller')}
+            onClick={() => offlineSafeNavigate(router, '/controller', { replace: true })}
             className="w-full py-3.5 rounded-xl font-semibold font-body text-white transition-all"
             style={{ background: '#1A2B4A' }}
           >

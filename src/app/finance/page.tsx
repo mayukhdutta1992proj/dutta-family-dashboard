@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation';
 import AppShell from '@/components/layout/AppShell';
 import { useAuth } from '@/contexts/AuthContext';
 import { saveFinanceData, getFinanceData, FinanceData } from '@/lib/firestore';
+import { offlineSafeNavigate } from '@/lib/offlineSafeNavigate';
 import toast from 'react-hot-toast';
 
 const MONTHS = [
@@ -49,12 +50,12 @@ export default function FinancePage() {
   useEffect(() => {
     if (!loading && !user) {
       toast.error('Please log in to continue.');
-      router.replace('/');
+      offlineSafeNavigate(router, '/', { replace: true });
       return;
     }
     if (!loading && user && user.role !== 'admin') {
       toast.error('You do not have permission to view the Finance page.');
-      router.replace('/controller?reason=unauthorized');
+      offlineSafeNavigate(router, '/controller?reason=unauthorized', { replace: true });
     }
   }, [user, loading, router]);
 

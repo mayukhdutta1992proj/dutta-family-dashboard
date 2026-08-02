@@ -6,6 +6,7 @@ import { useVideoUpload } from '@/contexts/VideoUploadContext';
 import { useRouter, usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
+import { offlineSafeNavigate } from '@/lib/offlineSafeNavigate';
 
 interface NavItem {
   path: string;
@@ -31,7 +32,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!loading && !user) {
-      router.replace('/');
+      offlineSafeNavigate(router, '/', { replace: true });
     }
   }, [user, loading, router]);
 
@@ -41,13 +42,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       toast.error('Finance access is restricted to Admin users.');
       return;
     }
-    router.push(item.path);
+    offlineSafeNavigate(router, item.path);
   };
 
   const handleSignOut = async () => {
     await signOut();
     toast.success('Signed out successfully.');
-    router.replace('/');
+    offlineSafeNavigate(router, '/');
   };
 
   if (loading || !user) {
