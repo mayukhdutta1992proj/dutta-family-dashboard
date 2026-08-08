@@ -2,7 +2,7 @@
 // src/app/controller/page.tsx
 
 import AppShell from '@/components/layout/AppShell';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, hasPersonalAccess } from '@/contexts/AuthContext';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, Suspense } from 'react';
 import toast from 'react-hot-toast';
@@ -29,6 +29,11 @@ interface DashCard {
   title: string;
   desc: string;
   adminOnly: boolean;
+  // Restricted to identities (admin or general member) with Personal-
+  // section access — gates the Finance and Travel cards, matching
+  // AppShell.tsx's NAV filtering and the server-side enforcement in
+  // proxy.ts/isPersonalAccessRequest(). See PROJECT_MEMORY.md §13.
+  requiresPersonal: boolean;
   color: string;
   hoverColor: string;
   borderColor: string;
@@ -41,6 +46,7 @@ const CARDS: DashCard[] = [
     title: 'Home',
     desc: 'Your family dashboard hub',
     adminOnly: false,
+    requiresPersonal: false,
     color: 'bg-navy-700',
     hoverColor: 'hover:bg-navy-900',
     borderColor: 'border-navy-200',
@@ -51,6 +57,7 @@ const CARDS: DashCard[] = [
     title: 'Finance',
     desc: '50/30/20 budget tracker & health status',
     adminOnly: true,
+    requiresPersonal: true,
     color: 'bg-emerald-600',
     hoverColor: 'hover:bg-emerald-700',
     borderColor: 'border-emerald-200',
@@ -61,6 +68,7 @@ const CARDS: DashCard[] = [
     title: 'Media/Files',
     desc: 'Documents, photos, videos & appointments',
     adminOnly: false,
+    requiresPersonal: false,
     color: 'bg-purple-600',
     hoverColor: 'hover:bg-purple-700',
     borderColor: 'border-purple-200',
@@ -71,6 +79,7 @@ const CARDS: DashCard[] = [
     title: 'Travel',
     desc: 'Plan trips based on your savings budget',
     adminOnly: false,
+    requiresPersonal: true,
     color: 'bg-sky-600',
     hoverColor: 'hover:bg-sky-700',
     borderColor: 'border-sky-200',
@@ -81,6 +90,7 @@ const CARDS: DashCard[] = [
     title: 'Members',
     desc: 'Add or remove who can access this dashboard',
     adminOnly: true,
+    requiresPersonal: false,
     color: 'bg-gold-500',
     hoverColor: 'hover:bg-gold-600',
     borderColor: 'border-gold-200',
@@ -88,13 +98,16 @@ const CARDS: DashCard[] = [
 ];
 
 export default function ControllerPage() {
-  const { user, permissions } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
-  const canViewPersonal = user?.role === 'admin' || (permissions?.sectionAccess || []).includes('personal');
 
   const handleCardClick = (card: DashCard) => {
     if (card.adminOnly && user?.role !== 'admin') {
       toast.error('Finance access is restricted to Admin users.');
+      return;
+    }
+    if (card.requiresPersonal && !hasPersonalAccess(user)) {
+      toast.error('This page is restricted to Personal-access members.');
       return;
     }
     if (card.path !== '/controller') {
@@ -133,7 +146,7 @@ export default function ControllerPage() {
 
         {/* Cards grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {CARDS.filter((card) => !card.adminOnly || user?.role === 'admin').map((card, i) => {
+          {CARDS.filter((card) => (!card.adminOnly || user?.role === 'admin') && (!card.requiresPersonal || hasPersonalAccess(user))).map((card, i) => {
             return (
               <button
                 key={card.path}
@@ -172,15 +185,17 @@ export default function ControllerPage() {
         {/* Quick info bar */}
         <div className={`mt-8 grid grid-cols-2 gap-3
           ${(() => {
-            const visibleCount = 2 + (user?.role === 'admin' ? 1 : 0) + (canViewPersonal ? 1 : 0);
+            const visibleCount = 2 + (user?.role === 'admin' ? 1 : 0) + (hasPersonalAccess(user) ? 1 : 0);
             return visibleCount >= 4 ? 'md:grid-cols-4' : visibleCount === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2';
           })()}`}>
           {[
-            // Only shown to members with Personal access — this reveals a
+            // Only shown to Personal-access identities — this reveals a
             // count of who's in the family, which is more than an Others-
-            // only member is meant to see.
-            ...(canViewPersonal ? [{ label: 'Family Members', value: '4', icon: '👨‍👩‍👧' }] : []),
-            ...(user?.role === 'admin' ? [{ label: 'Budget Rule', value: '50/30/20', icon: '📊' }] : []),
+            // only member is meant to see. Uses the same rule as
+            // Finance/Travel (see PROJECT_MEMORY.md §13), not a bare
+            // role check.
+            ...(hasPersonalAccess(user) ? [{ label: 'Family Members', value: '4', icon: '👨‍👩‍👧' }] : []),
+            ...(user?.role === 'admin' && hasPersonalAccess(user) ? [{ label: 'Budget Rule', value: '50/30/20', icon: '📊' }] : []),
             { label: 'Doc Storage', value: 'Google Drive', icon: '☁️' },
             { label: 'Your Role', value: user?.role === 'admin' ? 'Admin' : 'Member', icon: '🛡️' },
           ].map((stat) => (
