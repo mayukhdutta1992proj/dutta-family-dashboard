@@ -9,7 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { isAuthenticatedRequest, getSessionUser } from '@/lib/authGuard';
+import { isAuthenticatedRequest, getSessionUser, isPersonalAccessRequest } from '@/lib/authGuard';
 
 function currentYearDocId() {
   return String(new Date().getFullYear());
@@ -18,6 +18,9 @@ function currentYearDocId() {
 export async function GET(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  if (!(await isPersonalAccessRequest(request))) {
+    return NextResponse.json({ error: 'This page is restricted to Personal-access members.' }, { status: 403 });
   }
   try {
     const db = getAdminDb();
@@ -36,6 +39,9 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  if (!(await isPersonalAccessRequest(request))) {
+    return NextResponse.json({ error: 'This page is restricted to Personal-access members.' }, { status: 403 });
   }
   try {
     const { amount } = await request.json();

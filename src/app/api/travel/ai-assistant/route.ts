@@ -13,7 +13,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { isAuthenticatedRequest, getRequestPermissions } from '@/lib/authGuard';
+import { isAuthenticatedRequest, getRequestPermissions, isPersonalAccessRequest } from '@/lib/authGuard';
 
 const GEMINI_MODEL = 'gemini-2.5-flash';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
@@ -21,6 +21,9 @@ const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GE
 export async function POST(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  if (!(await isPersonalAccessRequest(request))) {
+    return NextResponse.json({ error: 'This page is restricted to Personal-access members.' }, { status: 403 });
   }
   const perms = await getRequestPermissions(request);
   if (!perms || !perms.travelAiChat) {

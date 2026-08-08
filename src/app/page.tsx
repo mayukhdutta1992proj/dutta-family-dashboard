@@ -131,7 +131,7 @@ export default function LoginPage() {
         return;
       }
       // Populate client-side session state, then hard-redirect
-      await setAdminSession({ name: data.user.name, role: data.user.role, email: data.user.email });
+      await setAdminSession({ name: data.user.name, role: data.user.role, email: data.user.email, personalAccess: data.user.personalAccess });
       window.location.href = '/controller';
     } catch {
       toast.error('Something went wrong. Please try again.');
@@ -163,7 +163,7 @@ export default function LoginPage() {
       }
 
       // Populate client-side session state (cookies already set by the route above), then hard-redirect
-      await setAdminSession({ name: data.user.name, role: data.user.role, email: data.user.email, isAdminAccount: true });
+      await setAdminSession({ name: data.user.name, role: data.user.role, email: data.user.email, isAdminAccount: true, personalAccess: data.user.personalAccess });
       window.location.href = '/controller';
     } catch {
       toast.error('Could not reach the server. Please check your connection and try again.');

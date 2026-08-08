@@ -13,6 +13,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
+import { effectivePermissions, hasPersonalAccess } from '@/lib/permissions';
 
 const SESSION_COOKIE = 'dutta_session';
 const ADMIN_COOKIE   = 'dutta_admin_session';
@@ -77,13 +78,20 @@ export async function POST(request: NextRequest) {
     if (!memberSnap.exists) {
       return NextResponse.json({ error: 'This email is not authorised.' }, { status: 403 });
     }
-    const user = memberSnap.data() as { name: string; role: 'admin' | 'general'; email: string };
+    const user = memberSnap.data() as { name: string; role: 'admin' | 'general'; email: string; permissions?: Record<string, any> };
 
     await otpRef.delete();
 
+    // Computed once at login time, for proxy.ts's fast edge-level redirect
+    // on /finance and /travel (Personal-access-only pages). This is a UX
+    // fast-path only — it goes stale between logins like `role` already
+    // does; the real, live-refreshed enforcement stays in
+    // getRequestPermissions()/isPersonalAccessRequest() via authGuard.ts.
+    const personalAccess = hasPersonalAccess(user.role, effectivePermissions(user.role, user.permissions));
+
     const res = NextResponse.json({
       ok: true,
-      user: { name: user.name, role: user.role, email: user.email },
+      user: { name: user.name, role: user.role, email: user.email, personalAccess },
     });
 
     const cookieOpts = {
@@ -94,7 +102,7 @@ export async function POST(request: NextRequest) {
       maxAge: MAX_AGE,
     };
 
-    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name, email: user.email, loginAt: Date.now() }), cookieOpts);
+    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name, email: user.email, loginAt: Date.now(), personalAccess }), cookieOpts);
     if (user.role === 'admin') {
       res.cookies.set(ADMIN_COOKIE, 'true', cookieOpts);
     }

@@ -122,3 +122,13 @@ export function canViewSection(role: string, p: MemberPermissions, section: Medi
   }
   return p.sectionAccess.includes(section);
 }
+
+// Convenience wrapper around canViewSection specifically for the Personal
+// section — used to gate features that are restricted to Personal-access
+// identities as a WHOLE (not just the Personal Media/Files section itself),
+// e.g. the Finance and Travel pages. Works identically for admins (checked
+// against adminPersonalAccess) and general members (checked against
+// sectionAccess) since canViewSection already handles both cases.
+export function hasPersonalAccess(role: string, p: MemberPermissions): boolean {
+  return canViewSection(role, p, PERSONAL_SECTION_NAME);
+}

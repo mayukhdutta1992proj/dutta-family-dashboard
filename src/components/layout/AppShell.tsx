@@ -1,7 +1,7 @@
 'use client';
 // src/components/layout/AppShell.tsx
 
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, hasPersonalAccess } from '@/contexts/AuthContext';
 import { useVideoUpload } from '@/contexts/VideoUploadContext';
 import { useRouter, usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -13,14 +13,19 @@ interface NavItem {
   label: string;
   icon: string;
   adminOnly: boolean;
+  // Restricted to identities (admin or general member) with Personal-
+  // section access — gates Finance and Travel. Independent of adminOnly:
+  // Finance needs BOTH admin AND personal access; Travel needs only
+  // personal access, regardless of role.
+  requiresPersonal: boolean;
 }
 
 const NAV: NavItem[] = [
-  { path: '/controller', label: 'Home', icon: '🏠', adminOnly: false },
-  { path: '/finance', label: 'Finance', icon: '💰', adminOnly: true },
-  { path: '/media-files', label: 'Media/Files', icon: '📁', adminOnly: false },
-  { path: '/travel', label: 'Travel', icon: '✈️', adminOnly: false },
-  { path: '/members', label: 'Members', icon: '👥', adminOnly: true },
+  { path: '/controller', label: 'Home', icon: '🏠', adminOnly: false, requiresPersonal: false },
+  { path: '/finance', label: 'Finance', icon: '💰', adminOnly: true, requiresPersonal: true },
+  { path: '/media-files', label: 'Media/Files', icon: '📁', adminOnly: false, requiresPersonal: false },
+  { path: '/travel', label: 'Travel', icon: '✈️', adminOnly: false, requiresPersonal: true },
+  { path: '/members', label: 'Members', icon: '👥', adminOnly: true, requiresPersonal: false },
 ];
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
@@ -40,6 +45,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     setMenuOpen(false);
     if (item.adminOnly && user?.role !== 'admin') {
       toast.error('Finance access is restricted to Admin users.');
+      return;
+    }
+    if (item.requiresPersonal && !hasPersonalAccess(user)) {
+      toast.error('This page is restricted to Personal-access members.');
       return;
     }
     offlineSafeNavigate(router, item.path);
@@ -85,7 +94,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
           {/* Desktop Nav */}
           <nav className="hidden md:flex items-center gap-1">
-            {NAV.filter((item) => !item.adminOnly || user.role === 'admin').map((item) => {
+            {NAV.filter((item) => (!item.adminOnly || user.role === 'admin') && (!item.requiresPersonal || hasPersonalAccess(user))).map((item) => {
               const active = pathname === item.path;
               return (
                 <button
@@ -122,7 +131,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {/* Mobile dropdown menu */}
         {menuOpen && (
           <div className="md:hidden bg-navy-900 border-t border-navy-500 px-4 py-3 space-y-1">
-            {NAV.filter((item) => !item.adminOnly || user.role === 'admin').map((item) => {
+            {NAV.filter((item) => (!item.adminOnly || user.role === 'admin') && (!item.requiresPersonal || hasPersonalAccess(user))).map((item) => {
               const active = pathname === item.path;
               return (
                 <button
@@ -157,7 +166,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Bottom Tab Bar */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 z-40 safe-area-bottom">
         <div className="flex">
-          {NAV.filter((item) => !item.adminOnly || user.role === 'admin').map((item) => {
+          {NAV.filter((item) => (!item.adminOnly || user.role === 'admin') && (!item.requiresPersonal || hasPersonalAccess(user))).map((item) => {
             const active = pathname === item.path;
             return (
               <button

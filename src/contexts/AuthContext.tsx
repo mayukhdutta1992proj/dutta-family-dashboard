@@ -27,6 +27,20 @@ export interface SessionUser {
   role: UserRole;
   email: string;
   isAdminAccount?: boolean;
+  // Whether this identity has Personal-section access (admin's
+  // adminPersonalAccess, or a general member's sectionAccess including
+  // 'personal') — gates the Finance and Travel pages. Stored on the
+  // SessionUser (persisted to localStorage, same as `role`) rather than
+  // read live from the separately-loaded `permissions` state, since
+  // `permissions` is NOT persisted and stays null through an offline cold
+  // launch — this field must survive that the same way `role` already
+  // does, or a Personal-access member would lose their Finance/Travel nav
+  // visibility every time they open the app offline. Refreshed on every
+  // successful `whoami` poll; set directly at login from the server's
+  // response. Undefined only for sessions restored from a pre-upgrade
+  // localStorage entry — treated as false (fail closed) by
+  // hasPersonalAccess() below until the next successful whoami refresh.
+  personalAccess?: boolean;
 }
 
 export interface UserPermissions {
@@ -136,6 +150,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         const data = await res.json();
         if (data.permissions) setPermissions(data.permissions);
+        // Refresh the persisted personalAccess flag on every successful
+        // check, same cadence as the rest of `permissions` — this is what
+        // lets a Finance/Travel restriction (or grant) applied by an admin
+        // propagate within ~a minute, same as every other permission.
+        if (data.user && typeof data.user.personalAccess === 'boolean') {
+          setUser((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, personalAccess: data.user.personalAccess };
+            localStorage.setItem('adminSession', JSON.stringify(next));
+            return next;
+          });
+        }
         wasOfflineRef.current = false;
       } catch {
         // A network hiccup (including simply being offline) shouldn't log
@@ -203,4 +229,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
 export function useAuth() {
   return useContext(AuthContext);
+}
+
+// Client-side check for "does this signed-in identity have Personal-section
+// access" — used to decide what to SHOW (nav items, page guards), not to
+// enforce anything; the real enforcement is server-side
+// (isPersonalAccessRequest() in authGuard.ts, checked by every relevant
+// API route, and by proxy.ts's fast-path cookie check). Reads
+// user.personalAccess specifically (NOT the separate `permissions` state)
+// because that field is persisted to localStorage and therefore available
+// immediately on an offline cold launch, exactly like `role` — `permissions`
+// itself is fetched fresh on every mount and stays null until whoami
+// succeeds, which never happens while offline. The hardcoded System Admin
+// sentinel is always exempt, same as everywhere else in the app.
+export function hasPersonalAccess(user: SessionUser | null): boolean {
+  if (!user) return false;
+  const isSystemAdmin = user.name === 'Admin' && user.role === 'admin';
+  if (isSystemAdmin) return true;
+  return user.personalAccess === true;
 }

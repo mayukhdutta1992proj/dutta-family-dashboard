@@ -6,7 +6,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/layout/AppShell';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, hasPersonalAccess } from '@/contexts/AuthContext';
 import { saveFinanceData, getFinanceData, FinanceData } from '@/lib/firestore';
 import { offlineSafeNavigate } from '@/lib/offlineSafeNavigate';
 import toast from 'react-hot-toast';
@@ -47,6 +47,13 @@ export default function FinancePage() {
   const [dataLoaded, setDataLoaded] = useState(false);
 
   // DEF-002 FIX: Client-side route guard
+  // Extended to also require Personal-section access — Finance is
+  // restricted to Personal-access admins, not just "any admin" (a
+  // Non-Personal admin gets every other admin privilege, but not this).
+  // Only acts once `loading` is false and `user` is definitively known —
+  // never redirects on a still-pending/offline check, since `user`
+  // (including its persisted personalAccess field) is restored from
+  // localStorage synchronously on mount, with no network dependency.
   useEffect(() => {
     if (!loading && !user) {
       toast.error('Please log in to continue.');
@@ -56,6 +63,11 @@ export default function FinancePage() {
     if (!loading && user && user.role !== 'admin') {
       toast.error('You do not have permission to view the Finance page.');
       offlineSafeNavigate(router, '/controller?reason=unauthorized', { replace: true });
+      return;
+    }
+    if (!loading && user && !hasPersonalAccess(user)) {
+      toast.error('This page is restricted to Personal-access members.');
+      offlineSafeNavigate(router, '/controller?reason=restricted', { replace: true });
     }
   }, [user, loading, router]);
 

@@ -16,11 +16,18 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { isAuthenticatedRequest } from '@/lib/authGuard';
+import { isAuthenticatedRequest, isPersonalAccessRequest } from '@/lib/authGuard';
 
 export async function GET(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  // Travel is restricted to Personal-access identities (admin or general
+  // member) — this is the real enforcement layer; proxy.ts's cookie check
+  // and the page-level client guard are both just fast-path UX on top of
+  // this actual server-side check.
+  if (!(await isPersonalAccessRequest(request))) {
+    return NextResponse.json({ error: 'This page is restricted to Personal-access members.' }, { status: 403 });
   }
   try {
     const db = getAdminDb();

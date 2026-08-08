@@ -4,9 +4,11 @@
 // Updated: aggregates 5% of savings across all months of current year
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import AppShell from '@/components/layout/AppShell';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, hasPersonalAccess } from '@/contexts/AuthContext';
 import { subscribeToTravelSavings, subscribeToTravelUtilised, addTravelUtilised, addAdditionalSavings, saveTravelEntry } from '@/lib/firestore';
+import { offlineSafeNavigate } from '@/lib/offlineSafeNavigate';
 import toast from 'react-hot-toast';
 
 type TravelMode = 'air' | 'train' | 'car' | 'none';
@@ -39,10 +41,30 @@ const MILESTONES = [
 ];
 
 export default function TravelPage() {
-  const { user, permissions } = useAuth();
+  const { user, permissions, loading } = useAuth();
+  const router = useRouter();
   const canUseTravelAi = user?.role === 'admin' || permissions?.travelAiChat !== false;
   const NOW = new Date();
   const currentYear = NOW.getFullYear();
+
+  // Client-side route guard — Travel is restricted to Personal-access
+  // identities (admin or general member), matching proxy.ts's edge-level
+  // check. Only acts once `loading` is false and `user` is definitively
+  // known — never redirects on a still-pending/offline check, since
+  // `user` (including its persisted personalAccess field) is restored
+  // from localStorage synchronously on mount, with no network dependency.
+  // This mirrors finance/page.tsx's existing guard pattern.
+  useEffect(() => {
+    if (!loading && !user) {
+      toast.error('Please log in to continue.');
+      offlineSafeNavigate(router, '/', { replace: true });
+      return;
+    }
+    if (!loading && user && !hasPersonalAccess(user)) {
+      toast.error('This page is restricted to Personal-access members.');
+      offlineSafeNavigate(router, '/controller?reason=restricted', { replace: true });
+    }
+  }, [user, loading, router]);
 
   // totalPool = autoPool + additionalSavings — the real, final pool that
   // every other calculation (recommended mode, goals, milestones) uses.

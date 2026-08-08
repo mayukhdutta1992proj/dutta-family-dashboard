@@ -8,7 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionUser, getRequestPermissions } from '@/lib/authGuard';
+import { getSessionUser, getRequestPermissions, isPersonalAccessRequest } from '@/lib/authGuard';
 
 export async function GET(request: NextRequest) {
   const user = await getSessionUser(request);
@@ -16,5 +16,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ valid: false }, { status: 401 });
   }
   const permissions = await getRequestPermissions(request);
-  return NextResponse.json({ valid: true, user, permissions });
+  // Included alongside the user object (not just in `permissions`) so the
+  // client can persist it onto SessionUser in localStorage — see
+  // AuthContext.tsx's SessionUser.personalAccess doc comment for why this
+  // needs to survive an offline cold launch the same way `role` does.
+  const personalAccess = await isPersonalAccessRequest(request);
+  return NextResponse.json({ valid: true, user: { ...user, personalAccess }, permissions });
 }

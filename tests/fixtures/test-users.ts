@@ -74,12 +74,73 @@ export async function signOut(page: Page) {
   await expect(page).toHaveURL('/', { timeout: 10_000 });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// OTP-BYPASS login — for any spec that is NOT testing the login flow
+// itself (permission/authorization/page-behavior specs). Calls the
+// secret-gated /api/auth/test-login route directly (see that file's
+// header comment for why it's safe), skipping the real OTP challenge and
+// its persistent 3-attempt lockout entirely. This is what keeps
+// unrelated specs immune to another spec (auth.spec.ts's "3 wrong OTP
+// codes locks further attempts" test) locking the real
+// TEST_GENERAL_EMAIL/TEST_ADMIN_EMAIL accounts out from under them — see
+// PROJECT_MEMORY.md §12 for the full incident this fixes.
+//
+// ONLY use loginAsTestUser (the real OTP flow) in auth.spec.ts itself,
+// where testing that exact flow is the point. Every other spec that just
+// needs "a logged-in general member" or "a logged-in non-Personal admin"
+// etc. should prefer this instead — it's also meaningfully faster, since
+// it skips the OTP round-trip and Firestore polling entirely.
+// ─────────────────────────────────────────────────────────────────────────────
+export async function loginBypassingOtp(page: Page, email: string) {
+  const secret = process.env.TEST_LOGIN_SECRET;
+  if (!secret) {
+    throw new Error(
+      'TEST_LOGIN_SECRET is not set — required for loginBypassingOtp(). Add it to .env.test (see .env.test.example).'
+    );
+  }
+  const res = await page.request.post('/api/auth/test-login', {
+    headers: { 'X-Test-Login-Secret': secret },
+    data: { email },
+  });
+  if (!res.ok()) {
+    throw new Error(`loginBypassingOtp() failed for ${email}: ${res.status()} ${await res.text()}`);
+  }
+  const { user } = await res.json();
+
+  // The server-side httpOnly session cookie alone is NOT sufficient —
+  // AuthContext.tsx's client-side `user` state is driven entirely by
+  // localStorage['adminSession'], normally populated by setAdminSession()
+  // right after a successful login API response (see app/page.tsx). This
+  // route never goes through that client code path, so without writing
+  // localStorage here too, AppShell's mount effect would see `user ===
+  // null` and bounce straight back to the login page despite the cookie
+  // being genuinely valid — this was a real bug caught while building
+  // this helper, not a hypothetical. Land on the (always-accessible,
+  // unauthenticated) login page FIRST to get a same-origin context for
+  // localStorage — going straight to /controller risks AppShell's own
+  // redirect firing before this write happens.
+  await page.goto('/');
+  await page.evaluate((u) => {
+    localStorage.setItem('adminSession', JSON.stringify(u));
+  }, user);
+  await page.goto('/controller');
+  await expect(page).toHaveURL(/\/controller/, { timeout: 10_000 });
+}
+
 export const TEST_GENERAL_EMAIL = process.env.TEST_GENERAL_EMAIL || '';
 export const TEST_ADMIN_EMAIL = process.env.TEST_ADMIN_EMAIL || '';
+export const TEST_BYPASS_GENERAL_EMAIL = process.env.TEST_BYPASS_GENERAL_EMAIL || '';
+export const TEST_BYPASS_ADMIN_EMAIL = process.env.TEST_BYPASS_ADMIN_EMAIL || '';
 
 if (!TEST_GENERAL_EMAIL || !TEST_ADMIN_EMAIL) {
   console.warn(
     '⚠️  TEST_GENERAL_EMAIL / TEST_ADMIN_EMAIL not set. ' +
     'Run scripts/seed-test-users.js and add both to .env.test (or your shell env) before running tests.'
+  );
+}
+if (!TEST_BYPASS_GENERAL_EMAIL || !TEST_BYPASS_ADMIN_EMAIL || !process.env.TEST_LOGIN_SECRET) {
+  console.warn(
+    '⚠️  TEST_BYPASS_GENERAL_EMAIL / TEST_BYPASS_ADMIN_EMAIL / TEST_LOGIN_SECRET not set. ' +
+    'loginBypassingOtp() will not work until scripts/seed-test-users.js has been run and .env.test updated.'
   );
 }

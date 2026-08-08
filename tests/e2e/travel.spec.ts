@@ -1,6 +1,15 @@
 // tests/e2e/travel.spec.ts
-import { test, expect } from '@playwright/test';
-import { loginAsSystemAdmin, loginAsTestUser, TEST_GENERAL_EMAIL } from '../fixtures/test-users';
+import { test, expect, APIRequestContext } from '@playwright/test';
+import { loginAsSystemAdmin, loginBypassingOtp, TEST_BYPASS_GENERAL_EMAIL } from '../fixtures/test-users';
+
+async function setGeneralSectionAccess(request: APIRequestContext, sections: string[]) {
+  const loginRes = await request.post('/api/auth/admin-login', { data: { username: 'Admin', password: 'Admin' } });
+  if (!loginRes.ok()) throw new Error('System Admin login failed while preparing test fixtures.');
+  const res = await request.patch('/api/admin/members', {
+    data: { email: TEST_BYPASS_GENERAL_EMAIL, permissions: { sectionAccess: sections } },
+  });
+  if (!res.ok()) throw new Error('Failed to set section access on bypass test account.');
+}
 
 test.describe('Travel page — admin', () => {
   test.beforeEach(async ({ page }) => {
@@ -39,9 +48,26 @@ test.describe('Travel page — admin', () => {
 });
 
 test.describe('Travel page — general member', () => {
+  // Uses the OTP-bypass login (this suite is about Travel page behavior,
+  // not the login flow) — see loginBypassingOtp()'s doc comment and
+  // PROJECT_MEMORY.md §12 for why.
+  //
+  // Travel is now Personal-access-only (see PROJECT_MEMORY.md §13) — the
+  // bypass account defaults to no Personal access, which would otherwise
+  // redirect these tests away from /travel entirely before they get a
+  // chance to exercise the assertions this describe block is actually
+  // about. Grant it for this block specifically, restore after.
+  test.beforeEach(async ({ request }) => {
+    test.skip(!TEST_BYPASS_GENERAL_EMAIL, 'Set TEST_BYPASS_GENERAL_EMAIL first (see scripts/seed-test-users.js)');
+    await setGeneralSectionAccess(request, ['others', 'personal']);
+  });
+
+  test.afterEach(async ({ request }) => {
+    await setGeneralSectionAccess(request, ['others']);
+  });
+
   test('trip planner is grayed out below the Road Trip milestone', async ({ page }) => {
-    test.skip(!TEST_GENERAL_EMAIL, 'Set TEST_GENERAL_EMAIL first');
-    await loginAsTestUser(page, TEST_GENERAL_EMAIL);
+    await loginBypassingOtp(page, TEST_BYPASS_GENERAL_EMAIL);
     await page.goto('/travel');
 
     const netAvailableText = await page.getByText(/net available/i).locator('..').textContent();
@@ -55,8 +81,7 @@ test.describe('Travel page — general member', () => {
   });
 
   test('Hard Reset button is never visible to a general member', async ({ page }) => {
-    test.skip(!TEST_GENERAL_EMAIL, 'Set TEST_GENERAL_EMAIL first');
-    await loginAsTestUser(page, TEST_GENERAL_EMAIL);
+    await loginBypassingOtp(page, TEST_BYPASS_GENERAL_EMAIL);
     await page.goto('/travel');
     await expect(page.getByText(/hard reset travel amounts/i).first()).not.toBeVisible();
   });

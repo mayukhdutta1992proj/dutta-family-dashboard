@@ -5,11 +5,14 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { isAuthenticatedRequest } from '@/lib/authGuard';
+import { isAuthenticatedRequest, isPersonalAccessRequest } from '@/lib/authGuard';
 
 export async function GET(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  if (!(await isPersonalAccessRequest(request))) {
+    return NextResponse.json({ error: 'This page is restricted to Personal-access members.' }, { status: 403 });
   }
   try {
     const db = getAdminDb();
@@ -32,6 +35,9 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
     return NextResponse.json({ error: 'Not authenticated.' }, { status: 401 });
+  }
+  if (!(await isPersonalAccessRequest(request))) {
+    return NextResponse.json({ error: 'This page is restricted to Personal-access members.' }, { status: 403 });
   }
   try {
     const { destination, mode, budget, createdBy } = await request.json();

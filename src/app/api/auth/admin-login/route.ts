@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
 
     const res = NextResponse.json({
       ok: true,
-      user: { name: 'Admin', role: 'admin', email: 'admin@local' },
+      user: { name: 'Admin', role: 'admin', email: 'admin@local', personalAccess: true },
     });
 
     const cookieOpts = {
@@ -38,7 +38,12 @@ export async function POST(request: NextRequest) {
       maxAge: MAX_AGE,
     };
 
-    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: 'admin', name: 'Admin' }), cookieOpts);
+    // System Admin sentinel is exempt from every Firestore-based
+    // restriction, always — see CLAUDE.md rule 4. personalAccess is set
+    // explicitly true here (rather than omitted) so proxy.ts's fast-path
+    // check never needs special-case logic for a missing field on this
+    // specific login path.
+    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: 'admin', name: 'Admin', personalAccess: true }), cookieOpts);
     res.cookies.set(ADMIN_COOKIE, 'true', cookieOpts);
 
     return res;

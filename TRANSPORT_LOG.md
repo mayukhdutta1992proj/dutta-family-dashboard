@@ -42,3 +42,33 @@ time of transport, and any notes.
 **Method:** Same `robocopy /MIR` process as Transport #1. Dry-run first (5 changed files + 2 build-artifact noise files, no unexpected deletions).
 **Verification:** `npx tsc --noEmit`, `npm run build`, `npm run lint` all clean in `D:\Family-Final\dutta-dashboard` after the sync. Also reproduced the exact user-reported symptom (click a nav link while offline) via a scripted Playwright click against a live dev server before this transport, confirming the fix resolves it there.
 **Notes:** Not committed or pushed by this process. Production currently has Transport #1's state only (Service Worker without this nav fix) — until this is committed and pushed, the bug the user found on production will persist there.
+
+---
+
+## Transport #3
+
+**Date:** 2026-08-09
+**What:** Finance and Travel are now restricted to Personal-access identities (admin or general member), not just "any admin" — see `PROJECT_MEMORY.md` §13 for the full design writeup. Specifically:
+- `src/lib/permissions.ts` — new `hasPersonalAccess()` helper.
+- `src/lib/authGuard.ts` — new `isPersonalAccessRequest()` for server-side enforcement.
+- `src/proxy.ts` — fast-path edge redirect for `/finance` and `/travel` based on a new `personalAccess` field in the `dutta_session` cookie.
+- `src/app/api/auth/verify-otp/route.ts`, `admin-login/route.ts`, `whoami/route.ts` — compute and propagate `personalAccess`.
+- `src/contexts/AuthContext.tsx` — `SessionUser.personalAccess` (persisted to `localStorage`, offline-safe) + client-side `hasPersonalAccess()` helper.
+- `src/app/finance/page.tsx`, `src/app/travel/page.tsx` — client-side page guards with a "restricted" toast.
+- `src/components/layout/AppShell.tsx` — nav items hidden for restricted identities.
+- `src/app/api/finance/route.ts` and every `src/app/api/travel/*/route.ts` — real server-side 403 enforcement via `isPersonalAccessRequest()`.
+- `src/app/page.tsx` — threads `personalAccess` through both login flows into `setAdminSession()`.
+
+Also added, as part of the same change (testing infrastructure, not a feature): a secret-and-environment-gated OTP-bypass test-login route (`src/app/api/auth/test-login/route.ts`, new), a `loginBypassingOtp()` fixture helper (`tests/fixtures/test-users.ts`), and dedicated `TEST_BYPASS_GENERAL_EMAIL`/`TEST_BYPASS_ADMIN_EMAIL` accounts (`scripts/seed-test-users.js`, `.env.test.example`) — fixes a real cascade-failure problem where `auth.spec.ts`'s deliberate OTP-lockout test was locking the real test accounts out from under every other spec run afterward in the same suite. `tests/e2e/personal-access.spec.ts` (new) covers the permission restriction itself; `tests/e2e/authorization.spec.ts` and `tests/e2e/travel.spec.ts` were updated to use the bypass login for their general-member scenarios instead of the real OTP flow. `CLAUDE.md` (rules 19–21) and `PROJECT_MEMORY.md` (§13, plus a new §12 lesson) were updated to document both the feature and the testing pattern.
+
+**Method:** Same `robocopy /MIR` process as Transport #1/#2, additionally excluding a stray local-only archive (`dutta-dashboard-export-2026-08-02c.zip`) that was never part of source. Dry-run previewed first — confirmed only the files actually touched this session appeared as changed/new, and the only "Extra" file removed was the dry-run's own throwaway log, no unexpected deletions.
+
+**Verification (working copy, before transport):**
+- `npm run build` and `npm run lint` clean (0 errors; the same 5 pre-existing unrelated warnings in `media-files/page.tsx`/`DocumentViewerModal.tsx`).
+- `tests/e2e/personal-access.spec.ts` — 10/10 passing (all four identity combinations: Non-Personal admin, Personal-access admin, general member with/without Personal access, plus System Admin exemption — covering nav visibility, direct-URL redirect, and direct API 403 for each).
+- `tests/e2e/authorization.spec.ts`, `tests/e2e/travel.spec.ts`, `tests/e2e/finance.spec.ts` — all passing after migrating to the OTP-bypass login; confirmed immune to a real `auth.spec.ts` OTP lockout occurring earlier in the same run (deliberately tested this exact sequence).
+- Two pre-existing, unrelated flaky failures in `auth.spec.ts` (a login-page URL-cleanup timing race, not touched by this change) and one first-hit Turbopack dev-server cold-compile timeout were investigated and confirmed NOT regressions — root-caused independently (direct `curl`/`Invoke-WebRequest` checks of `proxy.ts`'s redirect behavior, and re-running in isolation) before being set aside per the user's direction not to chase further, since they are cosmetic/environmental rather than functional.
+
+**Verification (prod repo, after transport):** `npm install`, `npm run build`, and `npm run lint` all clean in `D:\Family-Final\dutta-dashboard` after the sync (same 5 pre-existing warnings, 0 errors).
+
+**Notes:** Not committed or pushed by this process — working tree only, per the established pattern. `TEST_LOGIN_SECRET` must be set in `.env.test` only (never `.env.local` or a real Vercel deployment) for `loginBypassingOtp()`/`test-login` to work locally — see `CLAUDE.md` rule 21. The bypass test accounts (`bypass.general.test@dutta-dashboard.invalid`, `bypass.admin.test@dutta-dashboard.invalid`) were seeded into the real Firestore `authorised_users` collection via `scripts/seed-test-users.js` during this session — they use fake, unreachable email addresses by design (never receive real OTP mail) and are flagged `isTestAccount: true` like the other seeded test users.

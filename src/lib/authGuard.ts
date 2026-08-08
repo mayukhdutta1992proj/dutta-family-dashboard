@@ -176,6 +176,25 @@ export async function isAdminRequest(request: NextRequest): Promise<boolean> {
 }
 
 /**
+ * True if the current request's identity has Personal-section access —
+ * used to gate Finance and Travel (both restricted to Personal-access
+ * identities, admin or general member alike), not just the Personal
+ * Media/Files section itself. The hardcoded System Admin sentinel always
+ * passes (exempt from every Firestore-based restriction, per authGuard's
+ * existing sentinel exemption pattern) since getRequestPermissions()
+ * already resolves it to adminPersonalAccess: true with no Firestore
+ * lookup at all.
+ */
+export async function isPersonalAccessRequest(request: NextRequest): Promise<boolean> {
+  const identity = await resolveIdentity(request);
+  if (!identity) return false;
+  const { hasPersonalAccess } = await import('./permissions');
+  const permissions = await getRequestPermissions(request);
+  if (!permissions) return false;
+  return hasPersonalAccess(identity.role, permissions);
+}
+
+/**
  * True only for the literal hardcoded System Admin login (username
  * "Admin") — NOT any admin-role member logged in via OTP (e.g. Mayukh).
  * Used to gate the most sensitive, rarely-used actions: Hard Reset and

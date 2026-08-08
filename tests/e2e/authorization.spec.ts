@@ -1,27 +1,33 @@
 // tests/e2e/authorization.spec.ts
 import { test, expect } from '@playwright/test';
-import { loginAsTestUser, loginAsSystemAdmin, TEST_GENERAL_EMAIL } from '../fixtures/test-users';
+import { loginAsSystemAdmin, loginBypassingOtp, TEST_BYPASS_GENERAL_EMAIL } from '../fixtures/test-users';
 
+// This suite is about role-based authorization, not the login flow itself
+// — general-member scenarios use the OTP-bypass login (loginBypassingOtp)
+// so they stay immune to auth.spec.ts's real TEST_GENERAL_EMAIL account
+// getting deliberately OTP-locked by that file's own lockout test. See
+// PROJECT_MEMORY.md §12 and test-users.ts's loginBypassingOtp() doc
+// comment for the full story.
 test.describe('Role-based access', () => {
   test('general member cannot reach /finance directly', async ({ page }) => {
-    test.skip(!TEST_GENERAL_EMAIL, 'Set TEST_GENERAL_EMAIL first');
-    await loginAsTestUser(page, TEST_GENERAL_EMAIL);
+    test.skip(!TEST_BYPASS_GENERAL_EMAIL, 'Set TEST_BYPASS_GENERAL_EMAIL first (see scripts/seed-test-users.js)');
+    await loginBypassingOtp(page, TEST_BYPASS_GENERAL_EMAIL);
     await page.goto('/finance');
     await expect(page).not.toHaveURL(/\/finance/);
   });
 
   test('general member cannot reach /members directly', async ({ page }) => {
-    test.skip(!TEST_GENERAL_EMAIL, 'Set TEST_GENERAL_EMAIL first');
-    await loginAsTestUser(page, TEST_GENERAL_EMAIL);
+    test.skip(!TEST_BYPASS_GENERAL_EMAIL, 'Set TEST_BYPASS_GENERAL_EMAIL first (see scripts/seed-test-users.js)');
+    await loginBypassingOtp(page, TEST_BYPASS_GENERAL_EMAIL);
     await page.goto('/members');
     await expect(page).not.toHaveURL(/\/members/);
   });
 
   test('Finance tab and Budget Rule are entirely absent from the UI for a general member', async ({ page }) => {
-    test.skip(!TEST_GENERAL_EMAIL, 'Set TEST_GENERAL_EMAIL first');
-    await loginAsTestUser(page, TEST_GENERAL_EMAIL);
+    test.skip(!TEST_BYPASS_GENERAL_EMAIL, 'Set TEST_BYPASS_GENERAL_EMAIL first (see scripts/seed-test-users.js)');
+    await loginBypassingOtp(page, TEST_BYPASS_GENERAL_EMAIL);
     await page.goto('/controller');
-    await expect(page.getByText('Finance', { exact: true })).not.toBeVisible();
+    await expect(page.getByTitle('Finance')).not.toBeVisible();
     await expect(page.getByText(/budget rule/i)).not.toBeVisible();
   });
 
@@ -44,8 +50,8 @@ test.describe('Role-based access', () => {
   });
 
   test('direct API call to remove a member without admin role is rejected', async ({ page }) => {
-    test.skip(!TEST_GENERAL_EMAIL, 'Set TEST_GENERAL_EMAIL first');
-    await loginAsTestUser(page, TEST_GENERAL_EMAIL);
+    test.skip(!TEST_BYPASS_GENERAL_EMAIL, 'Set TEST_BYPASS_GENERAL_EMAIL first (see scripts/seed-test-users.js)');
+    await loginBypassingOtp(page, TEST_BYPASS_GENERAL_EMAIL);
     const res = await page.request.delete('/api/admin/members', {
       data: { email: 'someone@example.com' },
     });

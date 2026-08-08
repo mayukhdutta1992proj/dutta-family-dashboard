@@ -11,7 +11,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { isAdminRequest } from '@/lib/authGuard';
+import { isAdminRequest, isPersonalAccessRequest } from '@/lib/authGuard';
 
 function monthDocId(year: number, month: number) {
   return `${year}_${month}`;
@@ -20,6 +20,11 @@ function monthDocId(year: number, month: number) {
 export async function GET(request: NextRequest) {
   if (!(await isAdminRequest(request))) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+  }
+  // Finance is further restricted to Personal-access admins specifically —
+  // a Non-Personal admin has every other admin privilege, but not this.
+  if (!(await isPersonalAccessRequest(request))) {
+    return NextResponse.json({ error: 'This page is restricted to Personal-access members.' }, { status: 403 });
   }
   try {
     const now = new Date();
@@ -50,6 +55,9 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   if (!(await isAdminRequest(request))) {
     return NextResponse.json({ error: 'Admin access required.' }, { status: 403 });
+  }
+  if (!(await isPersonalAccessRequest(request))) {
+    return NextResponse.json({ error: 'This page is restricted to Personal-access members.' }, { status: 403 });
   }
   try {
     const body = await request.json();
