@@ -278,3 +278,39 @@ For the full, granular history of every change — including exact commit-level 
 **Testing:** `tests/e2e/personal-access.spec.ts` covers all four identity combinations (Non-Personal admin, Personal-access admin, general member with/without Personal) across nav visibility, direct URL redirect, and direct API 403, plus a System-Admin-exemption test — using the OTP-bypass login (§12's newest lesson) since this suite is about permissions, not login.
 
 **Follow-up fix (2026-08-09, same day): the `/controller` dashboard's own card grid and stat tiles were a second, separate surface that needed the same restriction and had been missed initially.** `AppShell.tsx`'s nav bar was fixed in the original change above, but `src/app/controller/page.tsx` has its own independent `CARDS` array (Home/Finance/Media-Files/Travel/Members tiles) and its own "Family Members" count stat tile — neither was touched by the first pass, so a Non-Personal admin could still see and click into the Finance/Travel cards from the dashboard home screen even though direct navigation correctly redirected them away (caught via a real production report, not testing — a real Non-Personal admin still saw both cards after logging out/in). Fixed by adding the same `requiresPersonal: boolean` field to `DashCard` (mirroring `NavItem` in `AppShell.tsx`) and filtering the grid with `hasPersonalAccess(user)`, exactly like the nav bar. Separately, while fixing this, found and fixed a second, related bug in the same file: the "Family Members" stat tile used a bare `canViewPersonal = user?.role === 'admin' || ...` check — the exact bypass-shortcut anti-pattern §12 already warns about — instead of `hasPersonalAccess()`, so a Non-Personal admin could still see the family member count there too. Both now use `hasPersonalAccess(user)` consistently. **Lesson: when a permission rule needs enforcing across a UI, grep for every place the same *concept* is expressed, not just the same component** — `AppShell.tsx`'s nav and `controller/page.tsx`'s card grid are two visually separate lists of "which pages exist," maintained independently, and fixing one silently leaves the other stale.
+
+
+---
+
+## 14. Page Object Model (POM) documentation structure (2026-08-09)
+
+**What:** Created a `docs/` directory with self-contained context documents for each page and the shared infrastructure. Purpose: minimize the context window needed for future feature work — an AI agent or developer working on a specific page reads only the master architecture doc + that page's context doc, not the entire codebase.
+
+**Structure:**
+
+```
+docs/
+├── architecture/
+│   └── project-architecture.md   # Master: tech stack, auth layers, folder map, design system, key rules
+├── pages/
+│   ├── page-login.md             # /  — auth flow, OTP, session cookies, server-side files
+│   ├── page-home.md              # /controller — nav cards, stat tiles, access gating
+│   ├── page-media.md             # /media-files — full dependency map, DocMetadata model, upload flow, offline, Drive
+│   ├── page-finance.md           # /finance — budget tracker, access rules
+│   ├── page-travel.md            # /travel — savings, AI assistant Gemini pattern
+│   └── page-members.md           # /members — permission CRUD, authorised_users data model
+└── shared/
+    └── shared-api.md             # authGuard helpers, cron routes, Drive/email/notification utils, env vars
+```
+
+**Each page doc contains:**
+- Route and file path
+- Full dependency table (components, contexts, lib modules, 3rd-party)
+- All API routes used by that page (method + purpose)
+- Data model definitions relevant to the page
+- Key implementation notes (patterns, gotchas)
+- Access control rules (which layers enforce what)
+
+**How to use:** When starting work on a specific page, read `docs/architecture/project-architecture.md` (the master, ~3KB) + the relevant `docs/pages/page-<name>.md` (~1-2KB). This provides complete context for that page without loading thousands of lines of source code into the window. Cross-page changes (e.g. permissions system) should read `docs/shared/shared-api.md` too.
+
+**Maintenance rule:** When a feature adds a new API route, component, or lib dependency to a page, update that page's context doc. When shared infrastructure changes (new auth rule, new lib module), update `project-architecture.md` and/or `shared-api.md`.

@@ -68,3 +68,24 @@ Dutta Family Dashboard — a private multi-user family app (documents, shared tr
 ## Deployment
 
 Vercel auto-deploys on push to `main`. Full steps in `PROJECT_MEMORY.md` §10.
+
+## Page Object Model (POM) — Context Documents
+
+For feature work on a specific page, read the relevant context doc from `docs/pages/` instead of the entire codebase. Each doc lists that page's exact dependencies, API routes, data models, and access rules — everything needed to work on it in a focused context window.
+
+```
+docs/
+├── architecture/
+│   └── project-architecture.md   # Master architecture (read first, always)
+├── pages/
+│   ├── page-login.md             # Login page (/) 
+│   ├── page-home.md              # Controller/Home (/controller)
+│   ├── page-media.md             # Media/Files (/media-files) — most complex
+│   ├── page-finance.md           # Finance (/finance)
+│   ├── page-travel.md            # Travel (/travel)
+│   └── page-members.md           # Members/Access Control (/members)
+└── shared/
+    └── shared-api.md             # Auth guard, cron, email, Drive helpers
+```
+
+**Workflow**: When asked to work on a specific page, read `docs/architecture/project-architecture.md` + the relevant `docs/pages/page-<name>.md`. This gives full context in ~2-3KB instead of needing to read thousands of lines of source.
