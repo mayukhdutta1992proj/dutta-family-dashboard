@@ -32,6 +32,16 @@ export interface StartVideoUploadInput {
   subfolder?: string;
   expiryDate: string | null;
   appointmentDateTime: string | null;
+  // Set when multiple files in one batch share the same destination
+  // folder (see handleUpload in media-files/page.tsx) — the folder was
+  // already resolved/created ONCE for the whole batch via
+  // /api/drive/resolve-upload-folder, and every file reuses it directly
+  // instead of each one racing to resolve it independently (see
+  // video-upload-init's own comment for the full race-condition
+  // mechanism this prevents). Omitted for single-file uploads, where
+  // there's nothing to race against.
+  resolvedFolderId?: string;
+  resolvedAccountId?: string;
 }
 
 interface VideoUploadContextValue {
@@ -77,6 +87,8 @@ export function VideoUploadProvider({ children }: { children: ReactNode }) {
             subfolder: input.subfolder,
             expiryDate: input.expiryDate,
             appointmentDateTime: input.appointmentDateTime,
+            resolvedFolderId: input.resolvedFolderId,
+            resolvedAccountId: input.resolvedAccountId,
           }),
         });
         const initData = await initRes.json();

@@ -47,6 +47,7 @@ export async function POST(request: NextRequest) {
     const {
       fileName, mimeType, fileSizeBytes,
       docName, category, relatedTo, expiryDate, appointmentDateTime, section, subfolder,
+      resolvedFolderId, resolvedAccountId,
     } = await request.json();
 
     if (!fileName || !mimeType || !fileSizeBytes || !docName || !category || !section) {
@@ -74,34 +75,58 @@ export async function POST(request: NextRequest) {
     // categories, and capped to a sane length.
     const cleanSubfolder = typeof subfolder === 'string' ? subfolder.trim().replace(/[\/\\]/g, '-').slice(0, 60) : '';
 
-    // Pick the right Drive account (respects excludeDefaultDrive on the
-    // category, same rule as regular uploads) and resolve its folder.
     let accountId: string;
-    try {
-      const { excludeDefaultDrive } = await getCategorySettings(category);
-      accountId = await getActiveUploadAccountId(false, excludeDefaultDrive);
-    } catch (err: any) {
-      return NextResponse.json({ error: err.message || 'No suitable Drive account available.' }, { status: 400 });
-    }
+    let folderId: string;
 
-    const accessToken = await getDriveAccessToken(accountId);
-    const { driveFolder } = await getCategorySettings(category);
-    const rootId = await getOrCreateFolder(accessToken, 'DuttaFamilyDashboard');
-    // Each section is an entirely separate folder tree under the app
-    // root — this is what guarantees a document in one section can never
-    // physically end up reachable from another section's listing, not
-    // just hidden by a UI filter. Resolved dynamically, so a
-    // newly-added section works immediately with no code change.
-    const { driveFolder: sectionFolderName } = await getSectionSettings(section);
-    let sectionId = await getOrCreateFolder(accessToken, sectionFolderName, rootId);
-    // Optional subfolder sits directly under the section, as its own
-    // level — a member without access to a section can't reach anything
-    // under it, subfolder included, since the section check above already
-    // blocks the whole tree.
-    if (cleanSubfolder) {
-      sectionId = await getOrCreateFolder(accessToken, cleanSubfolder, sectionId);
+    if (resolvedFolderId && resolvedAccountId) {
+      // Already resolved ONCE for this whole upload batch by
+      // /api/drive/resolve-upload-folder, and handed identically to
+      // every file in the batch — reuse it directly instead of
+      // resolving it again here. Resolving per-file was the actual bug:
+      // when several files in one batch each call this route at nearly
+      // the same instant (which the client deliberately does, for
+      // parallel upload speed), getOrCreateFolder's search-then-create
+      // has no locking between concurrent requests, so more than one of
+      // them could see "doesn't exist yet" before any finished creating
+      // it — producing several duplicate Drive folders of the same
+      // name, with files splitting across them. A single-file upload
+      // never hit this (nothing to race against), which is why it
+      // wasn't caught until multiple files landed in the same new
+      // subfolder at once.
+      accountId = resolvedAccountId;
+      folderId = resolvedFolderId;
+    } else {
+      // No pre-resolved folder supplied (single-file upload, or any
+      // other caller) — resolve it here exactly as before.
+      try {
+        const { excludeDefaultDrive } = await getCategorySettings(category);
+        accountId = await getActiveUploadAccountId(false, excludeDefaultDrive);
+      } catch (err: any) {
+        return NextResponse.json({ error: err.message || 'No suitable Drive account available.' }, { status: 400 });
+      }
+
+      const accessToken = await getDriveAccessToken(accountId);
+      const { driveFolder } = await getCategorySettings(category);
+      const rootId = await getOrCreateFolder(accessToken, 'DuttaFamilyDashboard');
+      // Each section is an entirely separate folder tree under the app
+      // root — this is what guarantees a document in one section can
+      // never physically end up reachable from another section's
+      // listing, not just hidden by a UI filter. Resolved dynamically,
+      // so a newly-added section works immediately with no code change.
+      const { driveFolder: sectionFolderName } = await getSectionSettings(section);
+      const sectionId = await getOrCreateFolder(accessToken, sectionFolderName, rootId);
+      // Category sits directly under the section; an optional subfolder
+      // sits INSIDE the category, as the innermost level of all —
+      // section → category → [subfolder] → file. A member without
+      // access to a section can't reach anything under it, category and
+      // subfolder both included, since the section check above already
+      // blocks the whole tree.
+      let categoryId = await getOrCreateFolder(accessToken, driveFolder, sectionId);
+      if (cleanSubfolder) {
+        categoryId = await getOrCreateFolder(accessToken, cleanSubfolder, categoryId);
+      }
+      folderId = categoryId;
     }
-    const folderId = await getOrCreateFolder(accessToken, driveFolder, sectionId);
 
     const safeName = `${Date.now()}_${fileName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const uploadUrl = await createResumableUploadSession(accountId, safeName, mimeType, fileSizeBytes, folderId);

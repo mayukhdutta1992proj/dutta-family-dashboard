@@ -742,6 +742,34 @@ export default function MediaFilesPage() {
     // file, each gets a distinguishing "(n)" suffix on the name so they
     // don't all show up with an identical title in the Family list.
     const multiple = selectedFiles.length > 1;
+
+    // Multiple files landing in the same destination folder (section +
+    // subfolder + category) would otherwise each independently resolve
+    // that folder inside video-upload-init — a race that can create
+    // several duplicate Drive folders of the same name when they fire at
+    // nearly the same instant (which this loop deliberately does, for
+    // parallel upload speed). Resolving it ONCE here and handing every
+    // file the same already-resolved folder eliminates the race
+    // entirely, regardless of batch size.
+    let resolvedFolderId: string | undefined;
+    let resolvedAccountId: string | undefined;
+    if (multiple) {
+      try {
+        const res = await fetch('/api/drive/resolve-upload-folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ category, section: activeSection, subfolder: subfolder.trim() || undefined }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to prepare upload destination.');
+        resolvedFolderId = data.folderId;
+        resolvedAccountId = data.driveAccountId;
+      } catch (err: any) {
+        toast.error(err.message || 'Failed to prepare upload destination. Please try again.');
+        return;
+      }
+    }
+
     selectedFiles.forEach((file, i) => {
       startVideoUpload({
         file,
@@ -752,6 +780,8 @@ export default function MediaFilesPage() {
         subfolder: subfolder.trim() || undefined,
         expiryDate: expiryDate || null,
         appointmentDateTime: isAppointmentCategory ? appointmentDateTime : null,
+        resolvedFolderId,
+        resolvedAccountId,
       });
     });
     toast.success(

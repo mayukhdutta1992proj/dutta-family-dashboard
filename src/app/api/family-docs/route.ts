@@ -13,7 +13,7 @@ import { sendEmail, emailWrapper } from '@/lib/email';
 import { getAppointmentRecipients, appointmentConfirmationEmail } from '@/lib/appointmentNotify';
 import { notifyFamilyOfUpload } from '@/lib/documentNotify';
 import { getDriveAccessToken } from '@/lib/googleDrive';
-import { getOrCreateFolder, getCategorySettings, getSectionSettings, deleteFolderIfEmpty } from '@/lib/driveFolders';
+import { getOrCreateFolder, getCategorySettings, getSectionSettings, cleanupEmptyFolderChain } from '@/lib/driveFolders';
 
 export async function GET(request: NextRequest) {
   if (!(await isAuthenticatedRequest(request))) {
@@ -190,7 +190,17 @@ export async function PATCH(request: NextRequest) {
           const { driveFolder: sectionFolder } = await getSectionSettings(docData.section || 'personal');
           const sectionId = await getOrCreateFolder(accessToken, sectionFolder, rootId);
           const { driveFolder: newCategoryFolder } = await getCategorySettings(category);
-          const newFolderId = await getOrCreateFolder(accessToken, newCategoryFolder, sectionId);
+          let newFolderId = await getOrCreateFolder(accessToken, newCategoryFolder, sectionId);
+          // Preserve this document's subfolder placement (if it has one)
+          // inside its NEW category too — section → newCategory →
+          // [subfolder] — same order as a fresh upload. This reassignment
+          // only changes which category the file lives under; it was
+          // previously dropping the subfolder entirely and moving the
+          // file straight into the category root, losing its subfolder
+          // placement.
+          if (docData.subfolder) {
+            newFolderId = await getOrCreateFolder(accessToken, docData.subfolder, newFolderId);
+          }
 
           const getRes = await fetch(`https://www.googleapis.com/drive/v3/files/${docData.storagePath}?fields=parents`, {
             headers: { Authorization: `Bearer ${accessToken}` },
@@ -202,9 +212,11 @@ export async function PATCH(request: NextRequest) {
             `https://www.googleapis.com/drive/v3/files/${docData.storagePath}?addParents=${newFolderId}&removeParents=${currentParents}`,
             { method: 'PATCH', headers: { Authorization: `Bearer ${accessToken}` } }
           );
-          // The old category folder may now be empty — clean it up rather
-          // than leaving it sitting around with nothing in it.
-          if (oldFolderId) await deleteFolderIfEmpty(accessToken, oldFolderId);
+          // The old category folder may now be empty — and if it gets
+          // removed, the subfolder above it (when this doc was inside
+          // one) may now be empty too. Same bounded walk-up as the
+          // delete route — never reaches as far as the section folder.
+          if (oldFolderId) await cleanupEmptyFolderChain(accessToken, oldFolderId, docData.subfolder ? 2 : 1);
         } catch (err) {
           console.error('[family-docs PATCH] Failed to move file to new category folder in Drive', err);
           return NextResponse.json({ error: 'Could not move the file in Google Drive. Category was not changed.' }, { status: 500 });

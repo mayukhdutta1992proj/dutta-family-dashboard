@@ -138,8 +138,14 @@ export default function ControllerPage() {
             Here&apos;s everything your family needs in one place.
           </p>
           <div className="mt-3 inline-flex items-center gap-2 bg-gold-100 border border-gold-400/30 px-4 py-1.5 rounded-full">
+            {/* Same rule as the "Family Members" stat tile below: any UI
+              * surface that implies family-membership framing must gate on
+              * hasPersonalAccess(user), not a bare role check. See
+              * PROJECT_MEMORY.md §13. */}
             <span className="text-sm font-body text-gold-500 font-medium">
-              {user?.role === 'admin' ? '🛡️ Admin Access' : '👤 Family Member'}
+              {user?.role === 'admin'
+                ? (hasPersonalAccess(user) ? '🛡️ Admin Access' : '🛡️ Admin')
+                : (hasPersonalAccess(user) ? '👤 Family Member' : '👤 Member')}
             </span>
           </div>
         </div>
