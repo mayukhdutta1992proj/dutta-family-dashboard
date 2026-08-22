@@ -92,6 +92,10 @@ function DocCard({
   const [cachedHere, setCachedHere] = useState(false);
   const [openingOffline, setOpeningOffline] = useState(false);
   const [viewerBlob, setViewerBlob] = useState<Blob | null>(null);
+  // Set instead of viewerBlob for the normal online-video case — streams
+  // directly rather than requiring the whole file downloaded first. See
+  // handleView below and DocumentViewerModal's videoStreamUrl prop.
+  const [viewerVideoUrl, setViewerVideoUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (doc.offlineAvailable) {
@@ -117,6 +121,23 @@ function DocCard({
   // no reliance on the browser's own file handling (which is what caused
   // the popup-blocking and inconsistent-preview issues on mobile).
   const handleView = async () => {
+    const isVideoFile = (doc.mimeType || '').startsWith('video/');
+
+    // Video streams directly from the server instead of being fully
+    // downloaded into memory first — a large video (hundreds of MB to a
+    // few GB) would otherwise make "View" hang indefinitely waiting for
+    // the whole file, when a <video> element is designed to start
+    // playing almost immediately by requesting only the bytes it needs
+    // via HTTP Range requests (now supported by /api/drive/download).
+    // Only applies while online — an offline-cached video (if one was
+    // eligible and cached ahead of time) has no live server to stream
+    // from, so it falls through to the normal cached-blob path below,
+    // exactly like every other cached document type already does.
+    if (isVideoFile && isOnline) {
+      setViewerVideoUrl(`/api/drive/download?fileId=${doc.storagePath}&filename=${encodeURIComponent(doc.fileName || 'download')}&driveAccountId=${doc.driveAccountId || 'default'}&inline=1`);
+      return;
+    }
+
     setOpeningOffline(true);
     try {
       let blob: Blob | null = null;
@@ -302,13 +323,14 @@ function DocCard({
         )}
       </div>
 
-      {viewerBlob && (
+      {(viewerBlob || viewerVideoUrl) && (
         <DocumentViewerModal
           blob={viewerBlob}
-          mimeType={doc.mimeType || viewerBlob.type}
+          videoStreamUrl={viewerVideoUrl || undefined}
+          mimeType={doc.mimeType || viewerBlob?.type || 'video/mp4'}
           docName={doc.docName}
           fileName={doc.fileName}
-          onClose={() => setViewerBlob(null)}
+          onClose={() => { setViewerBlob(null); setViewerVideoUrl(null); }}
         />
       )}
 

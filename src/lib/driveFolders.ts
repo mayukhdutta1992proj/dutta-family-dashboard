@@ -142,7 +142,35 @@ export async function getOrCreateFolder(
   const cached = await lockRef.get();
   const cachedData = cached.data();
   if (cached.exists && cachedData?.status === 'done' && cachedData.folderId) {
-    return cachedData.folderId as string;
+    // Verify the cached folder still exists in Drive before trusting it —
+    // it could have been deleted by a migration script's cleanup, by hand
+    // in Drive's UI, or by a deleteFolderIfEmpty call whose cache-
+    // invalidation step failed. Without this check, a stale cached ID
+    // causes every subsequent upload to that folder path to fail with a
+    // 404 ("File not found") when Drive rejects the nonexistent parent.
+    // This is a lightweight call (just `fields=id,trashed`, no file
+    // content) — negligible overhead per cache hit vs. the full folder-
+    // search the non-cached path does.
+    try {
+      const verifyRes = await fetch(
+        `${DRIVE_FILES_URL}/${cachedData.folderId}?fields=id,trashed`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      if (verifyRes.ok) {
+        const verifyData = await verifyRes.json();
+        if (!verifyData.trashed) {
+          return cachedData.folderId as string; // still exists and not trashed — safe to use
+        }
+      }
+      // Folder is gone (404) or trashed — invalidate the stale cache
+      // entry and fall through to re-resolve from scratch below.
+      await lockRef.delete().catch(() => {});
+    } catch {
+      // Network/API error during verification — don't fail the whole
+      // upload over a cache-validation check; fall through to the normal
+      // resolution path which will either find the folder or create it.
+      await lockRef.delete().catch(() => {});
+    }
   }
 
   const won = await db.runTransaction(async (tx) => {

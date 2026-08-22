@@ -3,10 +3,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // A genuine in-app "view only" document viewer — renders PDF pages onto a
 // canvas directly (via pdfjs-dist, already a dependency for the
-// expiry-date scanner) and images via a plain <img>, rather than handing
-// the file off to the browser/OS (which is what caused the popup-blocking
-// and inconsistent-preview issues on mobile). Works identically online or
-// from an offline-cached blob, since it only ever needs the raw bytes.
+// expiry-date scanner), images via a plain <img>, and video via a native
+// <video> element, rather than handing the file off to the browser/OS
+// (which is what caused the popup-blocking and inconsistent-preview
+// issues on mobile). Works identically online or from an offline-cached
+// blob, since it only ever needs the raw bytes.
 //
 // PDF pages render ONE AT A TIME onto a single reused canvas, with
 // Prev/Next navigation, rather than stacking every page into its own
@@ -26,42 +27,60 @@
 import { useEffect, useRef, useState } from 'react';
 
 interface DocumentViewerModalProps {
-  blob: Blob;
+  // Nullable specifically for the streaming-video case (see
+  // videoStreamUrl below) — there is no Blob at all in that case, since
+  // the whole point is to avoid downloading the file before playback.
+  blob: Blob | null;
   mimeType: string;
   docName: string;
   fileName?: string | null;
   onClose: () => void;
+  // When set, video plays by streaming directly from this URL (typically
+  // /api/drive/download?...&inline=1, which now supports HTTP Range
+  // requests) instead of requiring the file already downloaded into
+  // `blob` — this is the normal ONLINE video path, since a <video>
+  // element is designed to request only the bytes it needs as playback
+  // progresses. Ignored for non-video mime types. Falls back to the
+  // blob-based path below when omitted (e.g. an already fully-downloaded
+  // offline-cached video, where there's no live server to stream from).
+  videoStreamUrl?: string;
 }
 
 const PDF_MIME = 'application/pdf';
 const IMAGE_MIME_PREFIX = 'image/';
+const VIDEO_MIME_PREFIX = 'video/';
 // Comfortably under iOS Safari's ~16.7M pixel single-canvas limit even
 // for a tall page — this is about rendering quality/legibility, not the
 // memory ceiling itself (that's handled by only ever having one canvas
 // alive, regardless of size).
 const MAX_RENDER_WIDTH = 900;
 
-export default function DocumentViewerModal({ blob, mimeType, docName, fileName, onClose }: DocumentViewerModalProps) {
+export default function DocumentViewerModal({ blob, mimeType, docName, fileName, onClose, videoStreamUrl }: DocumentViewerModalProps) {
   const [pdfDoc, setPdfDoc] = useState<any>(null);
   const [pageCount, setPageCount] = useState<number | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [renderingPdf, setRenderingPdf] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [imgUrl, setImgUrl] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const isPdf = mimeType === PDF_MIME;
   const isImage = mimeType.startsWith(IMAGE_MIME_PREFIX);
-  const isPreviewable = isPdf || isImage;
+  const isVideo = mimeType.startsWith(VIDEO_MIME_PREFIX);
+  const isPreviewable = isPdf || isImage || isVideo;
 
-  // Images — just a blob URL, no library needed.
+  // A blob URL is only needed for images (always) or video WITHOUT a
+  // streaming URL (the offline-cached-video fallback case) — when
+  // videoStreamUrl is provided, playback reads directly from that URL
+  // instead, and there may be no blob at all to make a URL from.
+  const needsBlobUrl = isImage || (isVideo && !videoStreamUrl);
   useEffect(() => {
-    if (!isImage) return;
+    if (!needsBlobUrl || !blob) return;
     const url = URL.createObjectURL(blob);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- derives the preview URL from the blob prop, revoked in the cleanup below
-    setImgUrl(url);
+    setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [blob, isImage]);
+  }, [blob, needsBlobUrl]);
 
   // Load the PDF document once (cheap — just parses structure, doesn't
   // render anything yet).
@@ -72,6 +91,12 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
     (async () => {
       setPdfError(null);
       try {
+        // A PDF always arrives via the blob-based path (there's no
+        // streaming path for PDFs, only for video) — this null check
+        // exists solely because `blob` is typed nullable now to
+        // accommodate the streaming-video case elsewhere in this file.
+        if (!blob) return;
+
         const pdfjsLib = await import('pdfjs-dist');
         const { getPdfWorkerBlobUrl } = await import('@/lib/offlineCache');
         // Explicitly cached via the Cache API (same mechanism used for
@@ -136,6 +161,19 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
   }, [pdfDoc, currentPage]);
 
   const handleDownload = () => {
+    // Streaming video has no blob at all (that's the whole point — see
+    // videoStreamUrl) — download that case via the same URL instead,
+    // which correctly forces a real Save As when `inline=1` is dropped.
+    if (!blob) {
+      if (!videoStreamUrl) return;
+      const a = document.createElement('a');
+      a.href = videoStreamUrl.replace('&inline=1', '');
+      a.download = fileName || docName || 'download';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -175,8 +213,19 @@ export default function DocumentViewerModal({ blob, mimeType, docName, fileName,
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto bg-gray-100 p-3 md:p-5">
-          {isImage && imgUrl && (
-            <img src={imgUrl} alt={docName} className="max-w-full mx-auto rounded-lg shadow" />
+          {isImage && previewUrl && (
+            <img src={previewUrl} alt={docName} className="max-w-full mx-auto rounded-lg shadow" />
+          )}
+
+          {isVideo && (videoStreamUrl || previewUrl) && (
+            <video
+              src={videoStreamUrl || previewUrl || undefined}
+              controls
+              playsInline
+              className="max-w-full max-h-[70vh] mx-auto rounded-lg shadow block"
+            >
+              Your browser does not support video playback.
+            </video>
           )}
 
           {isPdf && (
