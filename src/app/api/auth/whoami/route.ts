@@ -8,7 +8,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionUser, getRequestPermissions, isPersonalAccessRequest } from '@/lib/authGuard';
+import { getSessionUser, getRequestPermissions, isPersonalAccessRequest, isInvestmentsAccessRequest } from '@/lib/authGuard';
 
 export async function GET(request: NextRequest) {
   const user = await getSessionUser(request);
@@ -21,5 +21,6 @@ export async function GET(request: NextRequest) {
   // AuthContext.tsx's SessionUser.personalAccess doc comment for why this
   // needs to survive an offline cold launch the same way `role` does.
   const personalAccess = await isPersonalAccessRequest(request);
-  return NextResponse.json({ valid: true, user: { ...user, personalAccess }, permissions });
+  const investmentsAccess = await isInvestmentsAccessRequest(request);
+  return NextResponse.json({ valid: true, user: { ...user, personalAccess, investmentsAccess }, permissions });
 }

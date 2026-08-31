@@ -46,3 +46,18 @@ PROJECT_MEMORY.md
 
 # Real family documents used for local debugging — never commit real PII
 tests/fixtures/real-world-sample.pdf
+backups/
+
+# Local tooling and planning artefacts — never part of the deployed app.
+# Added 2026-09-01 during the first transport of the investments feature, after
+# `git check-ignore` showed every one of these WOULD have been committed.
+# `.claude/agents/portfolio-holdings.json` in particular holds real holdings
+# data, and `__pycache__` is build output from the planning-phase scripts.
+.claude/
+.mcp.json
+__pycache__/
+*.pyc
+*.zip
+
+# TypeScript incremental build cache — generated, never source.
+*.tsbuildinfo

@@ -24,6 +24,7 @@ interface MemberPermissions {
   travelAiChat: boolean;
   sectionAccess: string[];
   adminPersonalAccess: boolean;
+  investmentsAccess?: boolean;
 }
 
 interface MediaSection {
@@ -210,6 +211,11 @@ export default function AccessControlPage() {
 
   const toggleAdminPersonalAccess = (m: Member, on: boolean) =>
     patchMember(m.email, { permissions: { adminPersonalAccess: on } }, `${m.name}: Personal section access ${on ? 'enabled' : 'disabled'}.`);
+
+  // Investment Horizon. The server rejects this from anyone but the System
+  // Admin (403), so the UI gating below is convenience, not the control.
+  const toggleInvestmentsAccess = (m: Member, on: boolean) =>
+    patchMember(m.email, { permissions: { investmentsAccess: on } }, `${m.name}: Investment Horizon ${on ? 'granted' : 'revoked'}.`);
 
   const setDuration = (m: Member, hours: number) =>
     patchMember(m.email, { sessionDurationHours: hours }, `${m.name}: session set to ${formatDuration(hours)}. Applies within a few minutes.`);
@@ -579,9 +585,64 @@ export default function AccessControlPage() {
                           )}
                         </div>
                       )}
+                      {/* 🔴 Investment Horizon — rendered ONLY for the System
+                          Admin, not merely disabled for everyone else.
+                          A read-only row here would be clutter (a control they
+                          can never use) and, worse, would disclose to every
+                          admin exactly who holds access to the household's
+                          investment position — the very thing this capability
+                          exists to keep narrow. Nothing to show, so show
+                          nothing. The server enforces the same rule with a 403;
+                          this is only what the page reveals. */}
+                      {isSystemAdmin && (
+                        <div className="flex items-center justify-between bg-white/60 rounded-xl px-3 py-2.5">
+                          <div className="min-w-0">
+                            <p className="text-sm font-body text-navy-700">📈 Investment Horizon</p>
+                            <p className="text-[11px] text-gray-400 font-body">
+                              Portfolio, goals and holdings. Off by default for everyone.
+                            </p>
+                          </div>
+                          <button onClick={() => toggleInvestmentsAccess(m, !m.permissions.investmentsAccess)} disabled={busy}
+                            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-60
+                              ${m.permissions.investmentsAccess ? 'bg-emerald-500' : 'bg-gray-300'}`}
+                            role="switch" aria-checked={!!m.permissions.investmentsAccess}
+                            aria-label={`Investment Horizon access for ${m.name}`}>
+                            <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform
+                              ${m.permissions.investmentsAccess ? 'translate-x-5' : ''}`} />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="px-5 py-4 space-y-4">
+                      {/* 🔴 Investment Horizon — rendered ONLY for the System
+                          Admin, not merely disabled for everyone else.
+                          A read-only row here would be clutter (a control they
+                          can never use) and, worse, would disclose to every
+                          admin exactly who holds access to the household's
+                          investment position — the very thing this capability
+                          exists to keep narrow. Nothing to show, so show
+                          nothing. The server enforces the same rule with a 403;
+                          this is only what the page reveals. */}
+                      {isSystemAdmin && (
+                        <div className="flex items-center justify-between bg-white/60 rounded-xl px-3 py-2.5">
+                          <div className="min-w-0">
+                            <p className="text-sm font-body text-navy-700">📈 Investment Horizon</p>
+                            <p className="text-[11px] text-gray-400 font-body">
+                              Portfolio, goals and holdings. Off by default for everyone.
+                            </p>
+                          </div>
+                          <button onClick={() => toggleInvestmentsAccess(m, !m.permissions.investmentsAccess)} disabled={busy}
+                            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-60
+                              ${m.permissions.investmentsAccess ? 'bg-emerald-500' : 'bg-gray-300'}`}
+                            role="switch" aria-checked={!!m.permissions.investmentsAccess}
+                            aria-label={`Investment Horizon access for ${m.name}`}>
+                            <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform
+                              ${m.permissions.investmentsAccess ? 'translate-x-5' : ''}`} />
+                          </button>
+                        </div>
+                      )}
+
                       {/* Document access */}
                       <div>
                         <div className="flex items-center justify-between mb-2">

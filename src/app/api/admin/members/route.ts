@@ -261,6 +261,22 @@ export async function PATCH(request: NextRequest) {
         }
         merged.adminPersonalAccess = !!permissions.adminPersonalAccess;
       }
+      // Investment Horizon access — System Admin ONLY, to grant or to revoke.
+      //
+      // 🔴 Deliberately stricter than the Personal-access rule above, which
+      // lets any Personal-access admin pass their own privilege on. This one
+      // cannot be delegated: an admin who HAS investments access still cannot
+      // give it to anyone else, so the set of people who can see the household's
+      // whole investment position only ever changes by the System Admin's hand.
+      if (permissions.investmentsAccess !== undefined) {
+        if (!(await isSystemAdminRequest(request))) {
+          return NextResponse.json(
+            { error: 'Only the system Admin account can grant or revoke Investment Horizon access.' },
+            { status: 403 },
+          );
+        }
+        merged.investmentsAccess = !!permissions.investmentsAccess;
+      }
       updates.permissions = merged;
     }
 

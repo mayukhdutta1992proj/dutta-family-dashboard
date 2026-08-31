@@ -112,3 +112,66 @@ Also added, as part of the same change (testing infrastructure, not a feature): 
 **Method:** `robocopy /MIR` from working copy to `D:\Family-Final\dutta-dashboard`, excluding `node_modules`, `.next`, `.git`, `.claude`, `test-results`, `playwright-report`, `.env.local`, `.env.test`, `*.zip`. Dry-run (`/L`) confirmed exactly 4 changed source files + `next-env.d.ts` (5 total), 0 unexpected deletions.
 **Verification:** `npm run build` clean in prod repo after transport — compiled successfully in 14.0s, TypeScript finished in 12.8s with no errors, all 39 routes generated. User tested both fixes locally before requesting transport: stale-cache fix confirmed (video upload that previously failed with "File not found" now succeeds after clearing `drive_folder_locks`); video streaming confirmed (View on a large wedding video now plays almost immediately instead of hanging).
 **Notes:** Not committed or pushed by this process — working tree only, per the established pattern. Before this transport was run, the user manually cleared all 7 stale entries from the `drive_folder_locks` Firestore collection using a one-line Node script (the self-heal fix prevents future staleness; that manual clear was a one-time remediation for the existing stale entries). The `drive_folder_locks` Firestore collection requires no schema change — just the new verification check logic in `getOrCreateFolder()`.
+
+---
+
+## Transport #7
+
+**Date:** 2026-09-01
+
+**What:** The **entire Investment Horizon feature**, transported for the first
+time — `D` had never received any of it — plus the access-control work and a
+performance/consolidation pass.
+
+*46 new files, 19 modified.*
+
+- **Investment Horizon** (`/investments`, `/investments/goals`,
+  `/investments/holdings`) — 15 API routes, 22 lib modules. Contribution planner
+  with manual per-fund overrides, holdings ledger across four sleeves (Indian
+  MF, equities, SGB, US), post-tax exit evaluator, FIRE/goals projection,
+  fixed-income ledger, CAS/CAMS/Groww/CDSL statement import, INDmoney MCP sync.
+- **Contribution ledger + reconciliation** — saving a month records an
+  INTENTION into `investment_contributions`, never into holdings; reconciliation
+  against INDmoney's cost basis converts intent to fact, re-basing so a later
+  top-up only reconciles its delta.
+- **Access control (new capability):** `investmentsAccess`. `/investments` and
+  every sub-page and API route are now restricted to the System Admin by
+  default; only the System Admin can grant or revoke, and the grant is NOT
+  delegable. **An admin role does not confer it** — deliberately unlike every
+  other permission. Enforced in `proxy.ts`, the three page guards,
+  `isInvestmentsAccessRequest()` on all 15 routes, and by not rendering the
+  Finance entry-point button.
+- **Performance:** page API bursts 4,356 → 389 ms (`/investments`), 1,661 → 592
+  (`/goals`), 947 → 443 (`/holdings`), via memoised AMFI/NSE/multpl feeds and a
+  shared holdings-ledger read with explicit write invalidation.
+- **Consolidation:** `src/lib/investments` 27 → 22 files; one owner per shared
+  value (`loadAccumulatedBalances`, `upsertMonthlyContribution`).
+- **Tests:** first unit suite in the project — `tests/unit/investments.test.mts`,
+  24 tests, run by `npm run test:unit` (Node's built-in runner via `tsx`, no new
+  dependency). `npm test` now runs unit tests before Playwright.
+
+**Verification (in `D:\Family-Final\dutta-dashboard`, after transport):**
+`npm run build` ✅ compiled · `npm run lint` ✅ 0 errors (5 pre-existing
+`media-files` warnings) · `npm run test:unit` ✅ **24/24 passing**.
+No dependency changes — `package.json` differs only by the two test scripts.
+
+**Nothing was renamed or deleted in `D`** (rule 7): the six modules consolidated
+away in the working copy had never existed there, so there are no stale files to
+remove. Confirmed by a full tree diff — 0 deletions.
+
+**Notes / follow-ups:**
+
+- 🔴 **`investmentsAccess` defaults to FALSE for everyone, admins included.**
+  After deploy, log in as the `Admin` sentinel → Members → grant Investment
+  Horizon to Mayukh. Until then the section is invisible to that account: no
+  button on Finance, direct URL redirects, all 15 routes 403. This is the design
+  working, but it will read as a regression if hit unprepared.
+- `.gitignore` gained `.claude/`, `.mcp.json`, `__pycache__/`, `*.pyc`, `*.zip`.
+  `git check-ignore` showed every one of those WOULD otherwise have been
+  committed — including `.claude/agents/portfolio-holdings.json`, which holds
+  real holdings data, and a stray 2026-08-02 export zip.
+- **Not yet verified on Vercel.** Every check above is local. The access change
+  touches `proxy.ts` and the session cookie, so confirm the Finance button and
+  an `/investments` load immediately after deploy.
+- Still uncovered by tests: `exitEvaluator`, `tiltEngine`, and any Playwright
+  spec for `/investments` or the access-control flow.

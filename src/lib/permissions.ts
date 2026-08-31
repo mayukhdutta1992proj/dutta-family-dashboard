@@ -41,6 +41,24 @@ export interface MemberPermissions {
   // Meaningless for general members — their Personal access is governed
   // by sectionAccess like any other section.
   adminPersonalAccess: boolean;
+  /**
+   * Access to the Investment Horizon section (`/investments` and its
+   * sub-pages).
+   *
+   * 🔴 UNLIKE EVERY OTHER PERMISSION HERE, an admin role does NOT confer this.
+   * `canViewSection()` gives admins everything by default; this deliberately
+   * does not, because the section holds the household's whole investment
+   * position and the user's instruction was that it start closed to everyone
+   * but the System Admin, who grants it explicitly.
+   *
+   * Defaults to FALSE, so every member who existed before this flag — admins
+   * included — is locked out until granted. A permission that defaulted open
+   * would silently expose the section to people who were never considered.
+   *
+   * The System Admin sentinel has no Firestore record at all (rule 4), so its
+   * access is asserted in `authGuard`, never read from here.
+   */
+  investmentsAccess: boolean;
 }
 
 // Sensible defaults applied to any member who has no explicit permissions
@@ -55,6 +73,8 @@ export const DEFAULT_PERMISSIONS: MemberPermissions = {
   travelAiChat: true,
   sectionAccess: ['others'],
   adminPersonalAccess: true, // meaningless for general members, but required by the shared type
+  // Closed by default — see the field docs. Only the System Admin opens it.
+  investmentsAccess: false,
 };
 
 // Reads a member's section access, transparently upgrading the OLD
@@ -92,6 +112,10 @@ export function effectivePermissions(role: string, stored?: Partial<MemberPermis
       travelAiChat: true,
       sectionAccess: [], // unused for admins on non-Personal sections — see canViewSection
       adminPersonalAccess: stored?.adminPersonalAccess ?? true,
+      // 🔴 `?? false`, NOT `?? true`. The admin branch grants everything else
+      // by default; this one must not, or every existing admin would silently
+      // gain the section the moment this shipped.
+      investmentsAccess: stored?.investmentsAccess ?? false,
     };
   }
   return {
@@ -99,6 +123,7 @@ export function effectivePermissions(role: string, stored?: Partial<MemberPermis
     travelAiChat: stored?.travelAiChat ?? DEFAULT_PERMISSIONS.travelAiChat,
     sectionAccess: readSectionAccess(stored as Record<string, any>),
     adminPersonalAccess: true, // meaningless for general members
+    investmentsAccess: stored?.investmentsAccess ?? false,
   };
 }
 
@@ -131,4 +156,17 @@ export function canViewSection(role: string, p: MemberPermissions, section: Medi
 // sectionAccess) since canViewSection already handles both cases.
 export function hasPersonalAccess(role: string, p: MemberPermissions): boolean {
   return canViewSection(role, p, PERSONAL_SECTION_NAME);
+}
+
+/**
+ * Investment Horizon access for a STORED identity.
+ *
+ * 🔴 `role` is deliberately unused: being an admin grants nothing here. The
+ * only ways in are an explicit grant (this flag) or being the System Admin
+ * sentinel, which has no stored record and is handled in `authGuard` instead.
+ * Taking `role` anyway keeps the signature parallel with the other checks, so
+ * a future reader does not assume it was forgotten.
+ */
+export function hasInvestmentsAccess(_role: string, p: MemberPermissions): boolean {
+  return p.investmentsAccess === true;
 }

@@ -6,7 +6,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/layout/AppShell';
-import { useAuth, hasPersonalAccess } from '@/contexts/AuthContext';
+import { useAuth, hasPersonalAccess, hasInvestmentsAccess } from '@/contexts/AuthContext';
 import { saveFinanceData, getFinanceData, FinanceData } from '@/lib/firestore';
 import { offlineSafeNavigate } from '@/lib/offlineSafeNavigate';
 import toast from 'react-hot-toast';
@@ -204,8 +204,26 @@ export default function FinancePage() {
             </p>
             <p className="text-gray-400 font-body text-xs mt-1">{liveTime}</p>
           </div>
-          <div className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-full font-semibold font-body text-sm transition-all ${statusConfig.cls}`}>
-            {statusConfig.badge}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* 🔴 Entry point to the Investment Horizon Advisor, and now
+                SEPARATELY GATED. The old comment here said it needed no gating
+                because it shared this page's access rules — that stopped being
+                true when Investment Horizon became its own explicitly-granted
+                capability. Seeing Finance no longer implies seeing it, so a
+                Finance user without the grant would have been shown a button
+                that only redirects them away. Rule 19: grep every surface that
+                expresses a capability, not just the nav. */}
+            {hasInvestmentsAccess(user) && (
+              <button
+                onClick={() => offlineSafeNavigate(router, '/investments')}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-navy-700 text-white rounded-xl font-semibold font-body text-sm hover:bg-navy-900 transition-all"
+              >
+                📈 Investment Horizon
+              </button>
+            )}
+            <div className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-full font-semibold font-body text-sm transition-all ${statusConfig.cls}`}>
+              {statusConfig.badge}
+            </div>
           </div>
         </div>
 

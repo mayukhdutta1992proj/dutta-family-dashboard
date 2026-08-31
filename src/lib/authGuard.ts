@@ -195,6 +195,33 @@ export async function isPersonalAccessRequest(request: NextRequest): Promise<boo
 }
 
 /**
+ * Investment Horizon access — `/investments` and every sub-page and API route.
+ *
+ * 🔴 THIS IS THE REAL ENFORCEMENT POINT. The `dutta_session` cookie carries an
+ * `investmentsAccess` field for the proxy's fast-path redirect, but that is a
+ * UX convenience that goes stale between logins exactly like `role` does
+ * (rule 20). Never gate anything on it server-side; call this.
+ *
+ * Two ways in, and only two:
+ *   1. the System Admin sentinel — which has no Firestore record at all
+ *      (rule 4), so it can never be expressed as a stored flag; and
+ *   2. an explicit `investmentsAccess: true` grant, which only the System
+ *      Admin can write (see the members route).
+ *
+ * Being an admin is NOT one of them. That is deliberate and differs from every
+ * other capability in this app.
+ */
+export async function isInvestmentsAccessRequest(request: NextRequest): Promise<boolean> {
+  if (await isSystemAdminRequest(request)) return true;
+  const identity = await resolveIdentity(request);
+  if (!identity) return false;
+  const permissions = await getRequestPermissions(request);
+  if (!permissions) return false;
+  const { hasInvestmentsAccess } = await import('./permissions');
+  return hasInvestmentsAccess(identity.role, permissions);
+}
+
+/**
  * True only for the literal hardcoded System Admin login (username
  * "Admin") — NOT any admin-role member logged in via OTP (e.g. Mayukh).
  * Used to gate the most sensitive, rarely-used actions: Hard Reset and

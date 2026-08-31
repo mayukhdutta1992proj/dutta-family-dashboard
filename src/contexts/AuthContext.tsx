@@ -41,6 +41,12 @@ export interface SessionUser {
   // localStorage entry — treated as false (fail closed) by
   // hasPersonalAccess() below until the next successful whoami refresh.
   personalAccess?: boolean;
+  /**
+   * Investment Horizon access. Same lifecycle and same caveat as
+   * `personalAccess`: persisted to localStorage, refreshed on every successful
+   * whoami, and a UX signal only — the server re-checks on every request.
+   */
+  investmentsAccess?: boolean;
 }
 
 export interface UserPermissions {
@@ -154,6 +160,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // check, same cadence as the rest of `permissions` — this is what
         // lets a Finance/Travel restriction (or grant) applied by an admin
         // propagate within ~a minute, same as every other permission.
+        if (data.user && typeof data.user.investmentsAccess === 'boolean') {
+          setUser((prev) => {
+            if (!prev || prev.investmentsAccess === data.user.investmentsAccess) return prev;
+            const next = { ...prev, investmentsAccess: data.user.investmentsAccess };
+            try { localStorage.setItem('adminSession', JSON.stringify(next)); } catch {}
+            return next;
+          });
+        }
         if (data.user && typeof data.user.personalAccess === 'boolean') {
           setUser((prev) => {
             if (!prev) return prev;
@@ -242,6 +256,27 @@ export function useAuth() {
 // itself is fetched fresh on every mount and stays null until whoami
 // succeeds, which never happens while offline. The hardcoded System Admin
 // sentinel is always exempt, same as everywhere else in the app.
+/**
+ * Investment Horizon access, client-side.
+ *
+ * 🔴 Being an admin grants nothing here — unlike every other capability. The
+ * System Admin sentinel is exempt (rule 4); everyone else needs an explicit
+ * grant that only the System Admin can make.
+ */
+export function hasInvestmentsAccess(user: SessionUser | null): boolean {
+  if (!user) return false;
+  // 🔴 THE EMAIL CONDITION IS NOT OPTIONAL. The server's isSystemAdminRequest()
+  // requires role + name "Admin" + an absent/`admin@local` email, and member
+  // names are NOT reserved — so a real member named "Admin" with an admin role
+  // satisfied the client check while failing the server's. They would have been
+  // shown the page and then met a 403 from every route on it. Client and server
+  // sentinel tests must state the SAME condition.
+  const isSentinel =
+    user.role === 'admin' && user.name === 'Admin' && (!user.email || user.email === 'admin@local');
+  if (isSentinel) return true;
+  return user.investmentsAccess === true;
+}
+
 export function hasPersonalAccess(user: SessionUser | null): boolean {
   if (!user) return false;
   const isSystemAdmin = user.name === 'Admin' && user.role === 'admin';

@@ -13,7 +13,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
-import { effectivePermissions, hasPersonalAccess } from '@/lib/permissions';
+import { effectivePermissions, hasPersonalAccess, hasInvestmentsAccess } from '@/lib/permissions';
 
 const SESSION_COOKIE = 'dutta_session';
 const ADMIN_COOKIE   = 'dutta_admin_session';
@@ -88,10 +88,11 @@ export async function POST(request: NextRequest) {
     // does; the real, live-refreshed enforcement stays in
     // getRequestPermissions()/isPersonalAccessRequest() via authGuard.ts.
     const personalAccess = hasPersonalAccess(user.role, effectivePermissions(user.role, user.permissions));
+    const investmentsAccess = hasInvestmentsAccess(user.role, effectivePermissions(user.role, user.permissions));
 
     const res = NextResponse.json({
       ok: true,
-      user: { name: user.name, role: user.role, email: user.email, personalAccess },
+      user: { name: user.name, role: user.role, email: user.email, personalAccess, investmentsAccess },
     });
 
     const cookieOpts = {
@@ -102,7 +103,7 @@ export async function POST(request: NextRequest) {
       maxAge: MAX_AGE,
     };
 
-    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name, email: user.email, loginAt: Date.now(), personalAccess }), cookieOpts);
+    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name, email: user.email, loginAt: Date.now(), personalAccess, investmentsAccess }), cookieOpts);
     if (user.role === 'admin') {
       res.cookies.set(ADMIN_COOKIE, 'true', cookieOpts);
     }

@@ -33,6 +33,9 @@
 - Monthly expense entries with category breakdown
 - Data stored per-user in Firestore `finance_data` collection
 - Client-side charting/visualization of budget vs actual
+- Header carries an "📈 Investment Horizon" button linking to `/investments`
+  (see `page-investments.md`). That page has identical access rules, so the button
+  needs no separate gating.
 
 ## Access Control
 

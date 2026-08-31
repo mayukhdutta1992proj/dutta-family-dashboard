@@ -15,7 +15,26 @@ const ADMIN_ONLY_ROUTES     = ['/finance', '/members'];
 // role. System Admin (the hardcoded sentinel) is always exempt — see
 // below.
 const PERSONAL_ONLY_ROUTES  = ['/finance', '/travel'];
-const PROTECTED_ROUTES      = ['/controller', '/finance', '/media-files', '/travel', '/members'];
+// Investment Horizon: its own explicitly-granted capability, NOT implied by
+// being an admin or by Personal access. Only the System Admin can grant it
+// (see the members route); everyone else starts locked out.
+const INVESTMENTS_ROUTES    = ['/investments'];
+const PROTECTED_ROUTES      = ['/controller', '/finance', '/media-files', '/travel', '/members', '/investments'];
+
+
+/**
+ * Path matching by SEGMENT, not by prefix.
+ *
+ * 🔴 `pathname.startsWith('/investments')` also matches `/investments-public`
+ * or `/investmentsomething` — a route that merely begins with the same letters
+ * inherits another route's access rules. It fails closed here, so the bug is a
+ * false denial rather than a leak, but the reverse mistake in a future list
+ * (a public prefix shadowing a protected one) would leak. Match the whole
+ * segment and the class of bug disappears.
+ */
+function matchesRoute(pathname: string, routes: string[]): boolean {
+  return routes.some((r) => pathname === r || pathname.startsWith(r + '/'));
+}
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -25,7 +44,7 @@ export function proxy(request: NextRequest) {
 
   const isAuthenticated = !!sessionCookie || !!adminCookie;
 
-  let sessionPayload: { role?: string; email?: string; personalAccess?: boolean } = {};
+  let sessionPayload: { role?: string; email?: string; personalAccess?: boolean; investmentsAccess?: boolean } = {};
   try {
     sessionPayload = JSON.parse(sessionCookie?.value || '{}');
   } catch {
@@ -48,9 +67,12 @@ export function proxy(request: NextRequest) {
   // route also checks. A missing/undefined field (e.g. a session cookie
   // issued before this feature existed) fails CLOSED, not open.
   const hasPersonalAccess = isSystemAdminSentinel || sessionPayload.personalAccess === true;
+  // The sentinel is exempt from every Firestore-based restriction, always
+  // (rule 4) — it has no stored record for a grant to live in.
+  const hasInvestmentsAccess = isSystemAdminSentinel || sessionPayload.investmentsAccess === true;
 
   // Redirect unauthenticated users to login
-  if (PROTECTED_ROUTES.some(r => pathname.startsWith(r)) && !isAuthenticated) {
+  if (matchesRoute(pathname, PROTECTED_ROUTES) && !isAuthenticated) {
     const url = request.nextUrl.clone();
     url.pathname = '/';
     url.searchParams.set('reason', 'unauthenticated');
@@ -58,7 +80,7 @@ export function proxy(request: NextRequest) {
   }
 
   // DEF-002: Block non-admin access to /finance
-  if (ADMIN_ONLY_ROUTES.some(r => pathname.startsWith(r)) && !isAdmin) {
+  if (matchesRoute(pathname, ADMIN_ONLY_ROUTES) && !isAdmin) {
     const url = request.nextUrl.clone();
     url.pathname = '/controller';
     url.searchParams.set('reason', 'unauthorized');
@@ -67,7 +89,18 @@ export function proxy(request: NextRequest) {
 
   // Block non-Personal-access identities (admin or general member) from
   // Finance and Travel.
-  if (PERSONAL_ONLY_ROUTES.some(r => pathname.startsWith(r)) && !hasPersonalAccess) {
+  if (matchesRoute(pathname, PERSONAL_ONLY_ROUTES) && !hasPersonalAccess) {
+    const url = request.nextUrl.clone();
+    url.pathname = '/controller';
+    url.searchParams.set('reason', 'restricted');
+    return NextResponse.redirect(url);
+  }
+
+  // Investment Horizon. Same fast-path caveat as personalAccess (rule 20):
+  // this cookie field goes stale between logins, so it is a UX redirect only —
+  // `isInvestmentsAccessRequest()` in authGuard is the real enforcement, and
+  // every /api/investments route calls it.
+  if (matchesRoute(pathname, INVESTMENTS_ROUTES) && !hasInvestmentsAccess) {
     const url = request.nextUrl.clone();
     url.pathname = '/controller';
     url.searchParams.set('reason', 'restricted');
