@@ -16,7 +16,7 @@ import { useRouter } from 'next/navigation';
 import AppShell from '@/components/layout/AppShell';
 import { useAuth, hasInvestmentsAccess } from '@/contexts/AuthContext';
 import { offlineSafeNavigate } from '@/lib/offlineSafeNavigate';
-import { computeEffectiveFireYears } from '@/lib/investments/goals';
+import { applyDeviation } from '@/lib/investments/goals';
 import toast from 'react-hot-toast';
 
 const TRAIL = [
@@ -112,16 +112,29 @@ interface MonthlyRecord {
 
 interface MonthlyStatus {
   record: MonthlyRecord | null;
-  /** The fixed anchor — never inflated by a past shortfall. */
+  /** 🔴 THE requirement — already surplus-adjusted by the server. Displayed
+   *  everywhere; never inflated by a past shortfall. */
   requiredAmount: number;
+  /** What it was reduced FROM. Caption only — never rendered as a rival figure. */
+  baselineRequiredAmount: number;
   shortfall: number;
   cumulativeDeviation: number;
   baselineFireYears: number;
-  /** baseline, shifted in WHOLE MONTHS only. */
+  /** baseline, shifted OUT in whole months only. Never earlier than baseline. */
   effectiveFireYears: number;
   /** Unquantized drift in months — what's accumulating but not yet applied. */
   pendingShiftMonths: number;
+  elapsedYears: number;
+  remainingYears: number;
+  /** Fixed target date. The plan length alone can't show the clock moving. */
+  retirementDate: string;
+  /** Net ₹ invested above plan and not yet confirmed in the ledger. 0 when behind. */
+  cumulativeSurplus: number;
+  /** baselineRequiredAmount − requiredAmount. 0 when there is no surplus. */
+  requiredReduction: number;
   monthsRecorded: number;
+  /** False when the portfolio read failed — the requirement is then overstated. */
+  balancesAreLive: boolean;
   recordsError: string | null;
 }
 
@@ -347,23 +360,44 @@ export default function GoalsPage() {
   // Signed: negative = short, positive = ahead. Computed from `pool` rather
   // than the saved record so it updates the moment the amount changes on
   // Investment Horizon, without needing to press Record first.
+  // 🔴 WHAT COUNTS AS THIS MONTH'S CONTRIBUTION IS THE RECORDED FIGURE, not the
+  // pool. Since 2026-09-05 saving records only the funds the user actually set
+  // (rule 67), so the recorded amount is the sum of those rows and the pool is
+  // merely the capacity typed at the top of the Horizon page. They are now
+  // DIFFERENT NUMBERS BY DESIGN, and the deviation, the drift and the FIRE
+  // horizon are all built on the recorded one — so the Gap must be too, or the
+  // page shows a gap that disagrees with the drift printed beside it.
+  const investedThisMonth = monthly?.record ? monthly.record.actualAmount : null;
+
   const liveGap =
-    requiredMonthlyAmount !== null && pool !== null ? pool - requiredMonthlyAmount : null;
-
-  // What the horizon becomes if this month is recorded at the current amount.
-  // Uses the same quantized function the server does — so it honours the
-  // whole-month threshold and won't promise a shift that wouldn't be applied.
-  // Computed client-side so it still works when the status endpoint is down,
-  // and so the consequence is visible BEFORE committing to an amount.
-  const projectedCumulative =
-    monthly && liveGap !== null
-      ? monthly.cumulativeDeviation - (monthly.record?.deviation ?? 0) + liveGap
+    requiredMonthlyAmount !== null && investedThisMonth !== null
+      ? investedThisMonth - requiredMonthlyAmount
       : null;
 
-  const projectedFireYears =
-    monthly && projectedCumulative !== null && requiredMonthlyAmount
-      ? computeEffectiveFireYears(monthly.baselineFireYears, projectedCumulative, requiredMonthlyAmount)
+  // 🔴 NO LONGER A "WHAT IF". This used to project the horizon from the POOL,
+  // previewing what saving that amount would do. Since rule 67 the pool is not
+  // what gets saved — only the funds the user sets are — so a preview built on
+  // it would forecast a contribution that will not happen. The horizon is now
+  // shown from what is actually RECORDED, and moves when a month is saved.
+  const projectedCumulative = monthly ? monthly.cumulativeDeviation : null;
+
+  // 🔴 ONE OWNER for the asymmetry (rule 58) — `applyDeviation` is the same
+  // function the server calls, so this cannot disagree with the saved figure.
+  // Credits no surplus: FIRE comes from the synced ledger alone (rule 62).
+  const projectedEffect =
+    monthly && projectedCumulative !== null && monthly.baselineRequiredAmount
+      ? applyDeviation({
+          baselineYears: monthly.baselineFireYears,
+          cumulativeDeviation: projectedCumulative,
+          requiredMonthly: monthly.baselineRequiredAmount,
+          cumulativeSurplus: 0,
+          elapsedMonths: monthly.elapsedYears * 12,
+        })
       : null;
+
+  const projectedFireYears = projectedEffect?.effectiveFireYears ?? null;
+
+  const isAheadOfPlan = projectedCumulative !== null && projectedCumulative > 0;
 
   // Unquantized drift for the projection, so the UI can explain WHY the
   // horizon isn't moving yet when the gap is still under a full month.
@@ -458,12 +492,29 @@ export default function GoalsPage() {
                 <div className="font-display text-xl font-semibold tabular-nums mt-1">
                   {requiredMonthlyAmount === null ? '—' : inr(requiredMonthlyAmount)}
                 </div>
+                {/* Being ahead of plan shows up HERE, as a smaller requirement —
+                    not as an earlier FIRE date. What it was reduced FROM is a
+                    caption, deliberately not a second tile: two numbers both
+                    labelled "required per month" is the §66 bug. */}
+                {/* An unread portfolio nets nothing off, so this comes out too
+                    HIGH. Say so — a plausible wrong number presented as fact is
+                    the failure rule 36 exists to prevent. */}
+                {monthly && !monthly.balancesAreLive && (
+                  <div className="font-body text-[10px] text-amber-300/70 mt-0.5 max-w-[11rem]">
+                    Your portfolio could not be read just now, so this is higher than it should be.
+                  </div>
+                )}
               </div>
               <div>
-                <Micro>Investing this month</Micro>
+                <Micro>Invested this month</Micro>
                 <div className="font-display text-xl font-semibold tabular-nums mt-1">
-                  {pool === null ? '—' : inr(pool)}
+                  {investedThisMonth === null ? '—' : inr(investedThisMonth)}
                 </div>
+                {investedThisMonth === null && (
+                  <div className="font-body text-[10px] text-white/30 mt-0.5 max-w-[11rem]">
+                    Nothing saved yet this month
+                  </div>
+                )}
               </div>
               <div>
                 <Micro>Gap</Micro>
@@ -473,6 +524,7 @@ export default function GoalsPage() {
                   {liveGap === null ? '—' : liveGap === 0 ? 'on target' : `${liveGap < 0 ? '−' : '+'}${inr(Math.abs(liveGap))}`}
                 </div>
               </div>
+
               {/* 🔴 The "Record this month" button was REMOVED. It logged the
                   same figure that Investment Horizon's "Save this month"
                   already stores, so the month could be recorded twice, or —
@@ -481,12 +533,9 @@ export default function GoalsPage() {
                   now writes both records. This shows the state instead. */}
               <div className="text-right">
                 {monthly?.record ? (
-                  <>
-                    <div className="font-body text-[11px] text-emerald-300/80">Recorded for this month</div>
-                    <div className="font-body text-[10px] text-white/30 mt-0.5">
-                      {inr(monthly.record.actualAmount)} · from Investment Horizon
-                    </div>
-                  </>
+                  <div className="font-body text-[11px] text-emerald-300/80">
+                    Recorded for this month
+                  </div>
                 ) : (
                   <div className="font-body text-[11px] text-white/35 max-w-[13rem]">
                     Not recorded yet — press{' '}
@@ -497,19 +546,30 @@ export default function GoalsPage() {
               </div>
             </div>
 
-            {/* The amount is set in one place only — say so, and link there. */}
+            {/* 🔴 THIS LINE USED TO SAY "recorded as ₹80,000; press Update to
+                record ₹70,000 instead" — wrong twice over. There IS no Update
+                button (the "Record this month" button was removed as a
+                duplicate of Save, §67), so it named an action that could not be
+                taken. And it compared the RECORDED amount against the POOL,
+                which since rule 67 are deliberately different things: the
+                recorded figure is the sum of the funds actually set, the pool is
+                the capacity typed at the top of Horizon. It therefore fired
+                almost always, reporting a mismatch that was not one. */}
             <p className="font-body text-[11px] text-white/35 mt-3">
-              Taken from the amount on Investment Horizon —{' '}
+              {investedThisMonth === null ? (
+                <>Set amounts against the funds you invested in on Investment Horizon and save — they land here.</>
+              ) : (
+                <>The sum of the funds you set and saved on Investment Horizon. Save again to change it.</>
+              )}
+              {' '}
               <button
                 onClick={() => offlineSafeNavigate(router, '/investments')}
                 className="text-gold-400/80 hover:text-gold-400 transition-colors"
               >
-                change it there
+                Open Investment Horizon
               </button>
-              {monthly?.record && pool !== null && monthly.record.actualAmount !== pool && (
-                <span className="text-amber-300/80">
-                  {' '}· recorded as {inr(monthly.record.actualAmount)}; press Update to record {inr(pool)} instead
-                </span>
+              {pool !== null && (
+                <span className="text-white/25"> · monthly capacity {inr(pool)}</span>
               )}
             </p>
 
@@ -532,7 +592,10 @@ export default function GoalsPage() {
 
             {/* FIRE horizon. Moves in WHOLE MONTHS only — sub-month drift is
                 shown but not applied, so the date never jitters over a small
-                gap. This is the user's stated caveat. */}
+                gap. And it moves in ONE direction: falling behind pushes it
+                out, getting ahead does NOT pull it in (user, 2026-09-03) —
+                being ahead shows up as the lower "Required after surplus"
+                figure above instead. */}
             {monthly && (
               <div className="mt-4 pt-4 border-t border-white/10">
                 <div className="flex flex-wrap items-start gap-x-10 gap-y-4">
@@ -542,39 +605,81 @@ export default function GoalsPage() {
                       <span className={`font-display text-lg font-semibold tabular-nums ${
                         projectedFireYears !== null && projectedFireYears > monthly.baselineFireYears
                           ? 'text-amber-300'
-                          : projectedFireYears !== null && projectedFireYears < monthly.baselineFireYears
-                            ? 'text-emerald-300'
-                            : 'text-white'
+                          : 'text-white'
                       }`}>
-                        {formatHorizon(projectedFireYears ?? monthly.effectiveFireYears)}
+                        {formatHorizon(
+                          (projectedFireYears ?? monthly.effectiveFireYears) - monthly.elapsedYears,
+                        )} left
                       </span>
                       {(() => {
                         const shown = projectedFireYears ?? monthly.effectiveFireYears;
+                        // Never negative — the floor in applyDeviation() means
+                        // a surplus cannot bring this date forward.
                         const deltaMonths = Math.round((shown - monthly.baselineFireYears) * 12);
-                        if (deltaMonths === 0) {
+                        if (deltaMonths <= 0) {
+                          // "Held at" only when a surplus is actively being
+                          // absorbed — that is a deliberate floor. Otherwise
+                          // the date simply has not moved, and saying it was
+                          // "held" would imply an intervention that did not
+                          // happen.
                           return (
                             <span className="font-body text-xs text-emerald-300">
-                              on the {monthly.baselineFireYears}-year target
+                              {isAheadOfPlan ? 'held at' : 'on'} the{' '}
+                              {monthly.baselineFireYears}-year target
                             </span>
                           );
                         }
                         return (
-                          <span className={`font-body text-xs ${deltaMonths > 0 ? 'text-amber-300' : 'text-emerald-300'}`}>
-                            {deltaMonths > 0 ? '+' : '−'}{Math.abs(deltaMonths)} month{Math.abs(deltaMonths) === 1 ? '' : 's'}
+                          <span className="font-body text-xs text-amber-300">
+                            +{deltaMonths} month{deltaMonths === 1 ? '' : 's'}
                             {' '}vs the {monthly.baselineFireYears}-year target
                           </span>
                         );
                       })()}
                     </div>
+                    {/* 🔴 THE DATE, SHOWN. The horizon used to read a flat
+                        "15 years" forever because nothing decremented it; naming
+                        the target date is what makes a standing clock visible. */}
+                    <p className="font-body text-[11px] text-white/35 mt-1 max-w-xs">
+                      Target {new Date(monthly.retirementDate + 'T00:00:00Z').toLocaleDateString('en-IN', {
+                        month: 'short', year: 'numeric', timeZone: 'UTC',
+                      })}
+                      {/* Only once a whole month has actually been served —
+                          `formatHorizon` rounds to months, so anything less
+                          rendered as the meaningless "0 years served". */}
+                      {monthly.elapsedYears >= 1 / 12 && ` · ${formatHorizon(monthly.elapsedYears)} served`}
+                      {isAheadOfPlan && '. Ahead of plan — the requirement falls once the money shows up in a sync.'}
+                    </p>
                   </div>
 
-                  {/* Why it hasn't moved (or has). The threshold is the whole
-                      point of the caveat, so it must be visible, not implicit. */}
-                  {projectedDriftMonths !== null && (
+                  {/* 🔴 A NEGATIVE DAY-COUNT WAS MEANINGLESS HERE. When ahead
+                      of plan the date does not move in, so rendering
+                      "− 1 month 25 days" described a shift that never happens.
+                      Ahead and behind are now genuinely different readouts, not
+                      one number with a sign. */}
+                  {isAheadOfPlan ? (
+                    <div>
+                      <Micro>Invested above plan</Micro>
+                      <div className="font-display text-lg font-semibold tabular-nums mt-1 text-emerald-300">
+                        {inr(projectedCumulative ?? 0)}
+                      </div>
+                      <p className="font-body text-[11px] text-white/35 mt-1 max-w-xs">
+                        {monthly.monthsRecorded > 0 && (
+                          <>Running total across {monthly.monthsRecorded} recorded month{monthly.monthsRecorded === 1 ? '' : 's'}. </>
+                        )}
+                        {/* 🔴 Says WHEN it will count, and does not promise a
+                            figure. Saving is an intention; the requirement is a
+                            function of the synced ledger alone, so the drop
+                            arrives with the sync — not with the keystroke. */}
+                        Lowers the requirement once it appears in an INDmoney sync — not
+                        before, and it never brings the FIRE date forward.
+                      </p>
+                    </div>
+                  ) : projectedDriftMonths !== null ? (
                     <div>
                       <Micro>Accumulated drift</Micro>
                       <div className={`font-display text-lg font-semibold tabular-nums mt-1 ${
-                        projectedDriftMonths > 0 ? 'text-amber-300' : projectedDriftMonths < 0 ? 'text-emerald-300' : 'text-white'
+                        projectedDriftMonths > 0 ? 'text-amber-300' : 'text-white'
                       }`}>
                         {formatDrift(projectedDriftMonths)}
                       </div>
@@ -582,12 +687,12 @@ export default function GoalsPage() {
                         {monthly.monthsRecorded > 0 && (
                           <>Running total across {monthly.monthsRecorded} recorded month{monthly.monthsRecorded === 1 ? '' : 's'}. </>
                         )}
-                        {Math.abs(projectedDriftMonths) < 1
+                        {projectedDriftMonths < 1
                           ? 'Under a full month, so the date has not moved yet — this carries into next month rather than resetting.'
                           : 'Applied in whole months; the leftover fraction carries forward, never lost.'}
                       </p>
                     </div>
-                  )}
+                  ) : null}
                 </div>
               </div>
             )}
@@ -618,6 +723,11 @@ export default function GoalsPage() {
                       </td>
                       <td className="py-3 text-right tabular-nums">{inr(og.fire.targetNominal)}</td>
                       <td className="hidden sm:table-cell py-3 text-right tabular-nums text-white/60">{og.fire.yearsToTarget}</td>
+                      {/* The SAME figure as the tracker above — including the
+                          provisional preview. Letting this table keep the
+                          unreduced number while the tracker showed the reduced
+                          one would put two "required per month" values on one
+                          screen, which is precisely §66. */}
                       <td className="py-3 text-right tabular-nums">{inr(og.fire.requiredMonthly)}</td>
                     </tr>
                     <tr className="border-b border-white/[0.06]">

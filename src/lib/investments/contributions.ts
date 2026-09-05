@@ -209,6 +209,96 @@ export function totalOf(rows: ContributionRow[]): number {
   return rows.reduce((s, r) => s + r.amountInr, 0);
 }
 
+/** What a holding contributes to a NEW row's baseline snapshot. */
+export interface MergeBaseline {
+  baselineCostBasisInr: number | null;
+  baselineUnits: number | null;
+}
+
+export interface MergeResult {
+  rows: ContributionRow[];
+  /** Keys whose amount or source changed. */
+  changed: string[];
+  /** Keys not previously in the record. */
+  added: string[];
+  /**
+   * 🔴 THE MONTH'S TOTAL, and the whole reason this is a function.
+   *
+   * A save MERGES — a fund absent from the submission is KEPT — so the total is
+   * a property of the MERGED set, not of what was sent. Computing it on the
+   * client (which can only sum its own submission) made a second save overwrite
+   * the month rather than add to it: ₹80,000 then ₹20,000 against different
+   * funds left the month reading ₹20,000 instead of ₹1,00,000. The rows were
+   * right throughout; only the header was wrong, and the header is what feeds
+   * the deviation and the FIRE horizon.
+   *
+   * Only the side that performs the merge may total it.
+   */
+  totalInr: number;
+}
+
+/**
+ * Merges one save into the month's existing record. PURE — no Firestore, no
+ * transaction — so the rules below are unit-testable, which they were not while
+ * this lived inline inside `runTransaction`.
+ *
+ * Rules, each of which has cost something at least once:
+ *   - **Absence is not disposal.** A fund in the stored record but missing from
+ *     this submission is KEPT. Absence means the engine stopped suggesting it,
+ *     never that the user withdrew a contribution they already recorded.
+ *   - **Baselines are captured once.** On a re-save the ORIGINAL
+ *     `baselineCostBasisInr` survives, or a month re-saved after the money
+ *     landed would reconcile against itself.
+ *   - **`reconciledAmountInr` carries forward.** The incoming row does not have
+ *     it, so spreading alone would erase what a reconciliation proved and the
+ *     next check would hunt for money already in the cost basis.
+ *   - **Stale deltas are cleared.** A row this save did not touch has no
+ *     `previousAmountInr`, or the last save's arrow lingers and reads as a
+ *     change that just happened.
+ */
+export function mergeContributionRows(opts: {
+  previous: ContributionRow[];
+  incoming: ContributionRow[];
+  /** Ledger baseline per key, for rows being added for the first time. */
+  baselineFor: (key: string) => MergeBaseline;
+}): MergeResult {
+  const merged = new Map<string, ContributionRow>();
+  for (const r of opts.previous) merged.set(r.key, r);
+
+  const changed: string[] = [];
+  const added: string[] = [];
+
+  for (const r of opts.incoming) {
+    const before = merged.get(r.key);
+    const baseline = opts.baselineFor(r.key);
+    if (!before) {
+      added.push(r.key);
+      merged.set(r.key, { ...r, ...baseline, previousAmountInr: null });
+    } else if (before.amountInr !== r.amountInr || before.source !== r.source) {
+      changed.push(r.key);
+      merged.set(r.key, {
+        ...r,
+        // Captured NOW — the merge is about to overwrite it and nothing else
+        // retains the superseded figure.
+        previousAmountInr: before.amountInr,
+        baselineCostBasisInr: before.baselineCostBasisInr ?? baseline.baselineCostBasisInr,
+        baselineUnits: before.baselineUnits ?? baseline.baselineUnits,
+        reconciledAmountInr: before.reconciledAmountInr ?? null,
+      });
+    }
+  }
+
+  const touched = new Set([...changed, ...added]);
+  for (const [k, v] of merged) {
+    if (!touched.has(k) && v.previousAmountInr != null) {
+      merged.set(k, { ...v, previousAmountInr: null });
+    }
+  }
+
+  const rows = [...merged.values()];
+  return { rows, changed, added, totalInr: Math.round(totalOf(rows)) };
+}
+
 // ── Planned vs actual: did the money you recorded actually go in? ────────────
 //
 // Merged in from `reconcileContribution.ts` (2026-08-31). Same concept, same

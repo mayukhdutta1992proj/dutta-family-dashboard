@@ -39,7 +39,7 @@
 
 // ── Liability-matched glide path ───────────────────────────────────────────
 
-import { FIXED_INCOME_GROWTH_RATE } from './fixedIncome';
+import { FIXED_INCOME_GROWTH_RATE, yearsBetween } from './fixedIncome';
 /**
  * [yearsToTarget, safeAssetFraction] breakpoints, furthest-out first.
  * More than the first breakpoint's year away → 0 (fully growth-oriented,
@@ -141,6 +141,21 @@ export interface FireInputs {
   existingMarketPortfolioToday?: number;
   /** Rate that portfolio is assumed to compound at — the equity assumption. */
   marketGrowthRate?: number;
+  /**
+   * Years already served since the plan was set. Defaults to 0.
+   *
+   * 🔴 THE CLOCK USED TO STAND STILL. `yearsToRetirement` was a hardcoded 15
+   * that nothing decremented, so every recalculation assumed fifteen years
+   * remained — while the target was re-inflated fifteen years from *today*. A
+   * rolling window that never arrives.
+   *
+   * The visible symptom was that syncing money in made the requirement fall far
+   * more than it should: a rupee already counted as a future SIP instalment was
+   * re-counted as a lump with a fresh fifteen years to compound. Paying exactly
+   * the required amount and syncing each month drove ₹2,48,590 down to
+   * ₹2,13,733 within a year — a 14% fall with the finish line no closer.
+   */
+  elapsedYears?: number;
 }
 
 export interface FireResult {
@@ -171,9 +186,22 @@ export interface FireResult {
   fixedIncomeFutureValue: number;
   /** What must come from new investing, after netting fixed income. */
   netNewInvestingNeeded: number;
+  /** Years left to the retirement date: `yearsToRetirement − elapsedYears`. */
+  remainingYears: number;
 }
 
 export function calculateFireCorpus(inputs: FireInputs): FireResult {
+  // 🔴 TWO DIFFERENT HORIZONS, AND SWAPPING THEM IS THE BUG THIS FIXES.
+  //
+  // The TARGET is a fixed nominal sum at a fixed date — ₹14.39Cr in 2041 — so
+  // it is inflated over the FULL `yearsToRetirement` from the plan's start and
+  // must not shrink as time passes. Using the remaining horizon here would
+  // quietly lower the goal every month.
+  //
+  // The PROJECTIONS are the opposite: money held today has only the REMAINING
+  // runway to compound, and the SIP has only the remaining months to run.
+  const remainingYears = Math.max(0, inputs.yearsToRetirement - Math.max(0, inputs.elapsedYears ?? 0));
+
   const futureAnnualSpend =
     inputs.monthlySpendToday * 12 * Math.pow(1 + inputs.spendInflationRate, inputs.yearsToRetirement);
   const corpusForSteadySpend = futureAnnualSpend * inputs.multiplier;
@@ -184,7 +212,7 @@ export function calculateFireCorpus(inputs: FireInputs): FireResult {
   const totalCapitalRequired = corpusForSteadySpend + lumpSum;
 
   const fixedIncomeFutureValue =
-    inputs.existingFixedIncomeToday * Math.pow(1 + inputs.fixedIncomeGrowthRate, inputs.yearsToRetirement);
+    inputs.existingFixedIncomeToday * Math.pow(1 + inputs.fixedIncomeGrowthRate, remainingYears);
 
   // 🔴 WHAT IS ALREADY INVESTED MUST BE NETTED OFF TOO.
   //
@@ -196,7 +224,7 @@ export function calculateFireCorpus(inputs: FireInputs): FireResult {
   // because it is the same kind of money in the same kind of assets.
   const marketPortfolioFutureValue =
     (inputs.existingMarketPortfolioToday ?? 0) *
-    Math.pow(1 + (inputs.marketGrowthRate ?? 0), inputs.yearsToRetirement);
+    Math.pow(1 + (inputs.marketGrowthRate ?? 0), remainingYears);
 
   const netNewInvestingNeeded = Math.max(
     0,
@@ -218,6 +246,7 @@ export function calculateFireCorpus(inputs: FireInputs): FireResult {
     fixedIncomeFutureValue,
     marketPortfolioFutureValue,
     netNewInvestingNeeded,
+    remainingYears,
   };
 }
 
@@ -238,6 +267,9 @@ export interface GoalsConfig {
     monthlySpendToday: number;
     multiplier: number;
     yearsToRetirement: number;
+    /** ISO date the 15-year clock started. The retirement date is
+     *  `startedOn + yearsToRetirement`, and it does not move. */
+    startedOn: string;
     spendInflationRate: number;
     existingFixedIncomeToday: number;
     fixedIncomeGrowthRate: number;
@@ -261,7 +293,11 @@ export const GOALS_CONFIG_2026_08_28: GoalsConfig = {
   fire: {
     monthlySpendToday: 100_000,
     multiplier: 33,
-    yearsToRetirement: 15, // target retirement ~2041
+    yearsToRetirement: 15,
+    // 🔴 THE PLAN IS ANCHORED TO A DATE, so the horizon can be DERIVED rather
+    // than assumed. Retirement is 2041-08-28 and stays there; what shrinks is
+    // the runway. Before this, every recalculation assumed a fresh 15 years.
+    startedOn: '2026-08-28',
     spendInflationRate: 0.06,
     // 🔴 ZERO, DELIBERATELY. This was ₹60L as a "fallback while the ledger is
     // empty" — but the ledger being empty means the user has recorded no fixed
@@ -362,6 +398,30 @@ export const DEFAULT_ASSUMED_RETURN_RATE = 0.11;
 export const DEFAULT_CUSTOM_GOAL_INFLATION = 0.06;
 
 /**
+ * Years served since the plan started, by calendar anniversary — never
+ * negative, and never past the plan's own length.
+ *
+ * Reuses `yearsBetween` from the fixed-income sleeve rather than a second
+ * date routine: two implementations of one calendar calculation diverge
+ * eventually, and that module already documents why `days / 365.2425` is wrong.
+ */
+export function elapsedPlanYears(
+  config: GoalsConfig,
+  todayIso: string = new Date().toISOString().slice(0, 10),
+): number {
+  return Math.min(config.fire.yearsToRetirement, yearsBetween(config.fire.startedOn, todayIso));
+}
+
+/** The retirement date itself: `startedOn` + the plan's length. Fixed. */
+export function retirementDateIso(config: GoalsConfig): string {
+  const start = new Date(`${config.fire.startedOn}T00:00:00Z`);
+  const d = new Date(
+    Date.UTC(start.getUTCFullYear() + config.fire.yearsToRetirement, start.getUTCMonth(), start.getUTCDate()),
+  );
+  return d.toISOString().slice(0, 10);
+}
+
+/**
  * Standard ordinary-annuity SIP formula, solved for the monthly payment:
  *   FV = PMT × [((1+r)^n - 1) / r]   =>   PMT = FV × r / ((1+r)^n - 1)
  * A non-positive horizon means the money is needed now — there's no time to
@@ -391,6 +451,8 @@ export function requiredMonthlyForExistingGoals(
    * reads as a bug in whichever one the user trusts less.
    */
   existing?: { marketPortfolioToday?: number; fixedIncomeToday?: number },
+  /** Defaults to the real elapsed time since `config.fire.startedOn`. */
+  elapsedYears?: number,
 ): number {
   // 🔴 ONE requirement, ONE contribution. House and marriage are now lump
   // withdrawals INSIDE the FIRE corpus (`foldedGoalWithdrawals`), so their cost
@@ -402,8 +464,12 @@ export function requiredMonthlyForExistingGoals(
     existingMarketPortfolioToday: existing?.marketPortfolioToday ?? 0,
     marketGrowthRate: assumedReturnRate,
     additionalLumpWithdrawals: foldedGoalWithdrawals(config),
+    elapsedYears: elapsedYears ?? elapsedPlanYears(config),
   });
-  return requiredMonthlySip(fire.netNewInvestingNeeded, config.fire.yearsToRetirement, assumedReturnRate);
+  // 🔴 SOLVED OVER WHAT REMAINS, not the plan's full length. Using the full 15
+  // years here would spread the shortfall over months that have already passed
+  // — the annuity equivalent of the standing clock.
+  return requiredMonthlySip(fire.netNewInvestingNeeded, fire.remainingYears, assumedReturnRate);
 }
 
 export interface CustomGoal {
@@ -525,12 +591,10 @@ export function evaluateCustomGoals(params: {
   assumedReturnRate?: number;
 }): CustomGoalEvaluation[] {
   const rate = params.assumedReturnRate ?? DEFAULT_ASSUMED_RETURN_RATE;
-  const officialRequired = requiredMonthlyForExistingGoals(params.config, rate);
-  const fireRequired = requiredMonthlySip(
-    calculateFireCorpus(params.config.fire).netNewInvestingNeeded,
-    params.config.fire.yearsToRetirement,
-    rate,
-  );
+  const elapsed = elapsedPlanYears(params.config);
+  const officialRequired = requiredMonthlyForExistingGoals(params.config, rate, undefined, elapsed);
+  const fireOnly = calculateFireCorpus({ ...params.config.fire, elapsedYears: elapsed });
+  const fireRequired = requiredMonthlySip(fireOnly.netNewInvestingNeeded, fireOnly.remainingYears, rate);
 
   let committed = officialRequired;
   const results: CustomGoalEvaluation[] = [];
@@ -594,10 +658,13 @@ export function monthlyDeviation(requiredAmount: number, actualAmount: number): 
  * Converts a cumulative ₹ deviation into a TIME shift, in years, using a
  * fixed monthly rate as the conversion factor. A net shortfall (negative
  * cumulativeDeviation) yields a POSITIVE time shift (horizon extends); a net
- * surplus (positive cumulativeDeviation) yields a NEGATIVE time shift
- * (horizon pulls back in) — deliberately symmetric, not floored at zero, so
- * investing enough extra can finish a goal early, same as underinvesting
- * pushes it later. Revisit this if a "never finish early" floor is wanted.
+ * surplus (positive cumulativeDeviation) yields a NEGATIVE time shift.
+ *
+ * This function stays SYMMETRIC — it is the raw conversion, and the pending
+ * drift readout needs the signed figure. The asymmetry the user asked for
+ * (2026-09-03) is applied one level up, in `applyDeviation()`: a surplus is
+ * not allowed to pull the retirement date in. Do not floor it here, or the
+ * drift readout loses the ability to say "you are ahead".
  */
 export function deviationToTimeShiftYears(cumulativeDeviation: number, requiredMonthly: number): number {
   if (requiredMonthly <= 0) return 0;
@@ -623,13 +690,143 @@ export function quantizeShiftToWholeMonths(shiftYears: number): number {
   return Math.trunc(shiftYears * 12) / 12;
 }
 
+/**
+ * Present value of a monthly SIP at its end date — the exact inverse of
+ * `requiredMonthlySip`, so `requiredMonthlySip(futureValueOfSip(m, y, r), y, r)`
+ * returns `m`. Needed to convert a required-₹/month back into the capital it
+ * is buying, which is the only way to net a surplus against it.
+ */
+export function futureValueOfSip(monthlyAmount: number, years: number, annualReturnRate: number): number {
+  if (years <= 0) return monthlyAmount;
+  const n = years * 12;
+  const r = annualReturnRate / 12;
+  if (r === 0) return monthlyAmount * n;
+  return (monthlyAmount * (Math.pow(1 + r, n) - 1)) / r;
+}
+
+export interface DeviationEffect {
+  /** Signed, unquantized drift in MONTHS. Negative = ahead of plan. */
+  rawShiftMonths: number;
+  /** Whole-month shift actually applied, in years. NEVER negative. */
+  appliedShiftYears: number;
+  /** baselineYears + appliedShiftYears. Never earlier than baseline. */
+  effectiveFireYears: number;
+  /** Of that horizon, how much is still to be served (total − elapsed). */
+  remainingYears: number;
+  /** Net ₹ invested above plan across every recorded month. 0 when behind. */
+  cumulativeSurplus: number;
+  /** The required ₹/month once the surplus is credited. ≤ requiredMonthly. */
+  adjustedRequiredMonthly: number;
+  /** requiredMonthly − adjustedRequiredMonthly. 0 when there is no surplus. */
+  requiredMonthlyReduction: number;
+}
+
+/**
+ * How a cumulative over/under-investment feeds back into the plan.
+ *
+ * 🔴 DELIBERATELY ASYMMETRIC (user instruction, 2026-09-03). The two directions
+ * do NOT mirror each other, and that is the whole point of this function:
+ *
+ *   - **Behind plan** — the horizon moves OUT, in whole months, exactly as
+ *     before. The required ₹/month is untouched.
+ *   - **Ahead of plan** — the horizon does NOT move in. It is floored at the
+ *     baseline. The benefit is taken as a REDUCED required ₹/month instead.
+ *
+ * The reasoning the user gave: retiring earlier than planned is not the reward
+ * they want from investing extra — a lighter monthly commitment is. Pulling the
+ * date in would also silently re-anchor every downstream figure to a target
+ * date they never chose.
+ *
+ * The reduction is real arithmetic, not a gesture: the surplus is compounded
+ * forward to the (unchanged) retirement date, subtracted from the capital the
+ * current SIP is buying, and the SIP re-solved for what is left.
+ *
+ * ⚠️ OVERLAP, stated rather than hidden. `requiredMonthly` is itself computed
+ * net of the live ledger balances, so once a surplus contribution is imported
+ * into `investment_holdings` it lowers `requiredMonthly` on its own — and this
+ * function then credits it a second time. The same overlap already exists in
+ * the shortfall direction (less money in the ledger both raises the requirement
+ * AND extends the horizon), and the user has accepted that behaviour. Recorded
+ * here so a future reader knows it is a known simplification of the overlay
+ * model, not an oversight. Closing it properly means reconciling recorded
+ * contributions against ledger movements — which is what the reconcile flow
+ * does, and is the right place to fix it if it ever matters.
+ */
+export function applyDeviation(params: {
+  baselineYears: number;
+  cumulativeDeviation: number;
+  requiredMonthly: number;
+  annualReturnRate?: number;
+  /**
+   * The surplus to actually CREDIT, when it differs from the raw net position.
+   *
+   * 🔴 Defaults to `max(0, cumulativeDeviation)`, but callers should override
+   * it to exclude months already RECONCILED — money confirmed to have landed is
+   * inside `investment_holdings`, which already lowered `requiredMonthly` via
+   * the accumulated balances. Crediting it here as well would count the same
+   * rupees twice and shrink the requirement roughly twice as fast as reality.
+   */
+  cumulativeSurplus?: number;
+  /**
+   * Months of the plan already served (one per recorded month).
+   *
+   * 🔴 THE REDUCTION IS SOLVED OVER THE MONTHS THAT REMAIN, NOT THE WHOLE
+   * HORIZON. The user's own worked example is the specification: ₹1,000 needed
+   * in 10 months is ₹100/month; pay ₹500 in month one and the rest is ₹500 over
+   * NINE months — ₹55.6, not ₹600 over ten. Dividing by the full horizon
+   * understates the drop, because a month has been used up. The total number of
+   * months does not change; only how many are left.
+   */
+  elapsedMonths?: number;
+}): DeviationEffect {
+  const rate = params.annualReturnRate ?? DEFAULT_ASSUMED_RETURN_RATE;
+  const raw = deviationToTimeShiftYears(params.cumulativeDeviation, params.requiredMonthly);
+
+  // Floored at zero: a surplus produces a negative raw shift, and that shift is
+  // discarded rather than applied. A shortfall passes through unchanged.
+  const appliedShiftYears = Math.max(0, quantizeShiftToWholeMonths(raw));
+  const effectiveFireYears = params.baselineYears + appliedShiftYears;
+
+  const cumulativeSurplus = Math.max(0, params.cumulativeSurplus ?? params.cumulativeDeviation);
+
+  // What is LEFT of the plan. The horizon itself is unchanged (that is the
+  // whole point) — this is only how much of it has yet to be served.
+  const remainingYears = Math.max(0, effectiveFireYears - Math.max(0, params.elapsedMonths ?? 0) / 12);
+
+  let adjustedRequiredMonthly = params.requiredMonthly;
+  if (cumulativeSurplus > 0 && params.requiredMonthly > 0 && remainingYears > 0) {
+    // Paying exactly the requirement every month leaves this unchanged — an
+    // annuity's payment does not move as its term is served. Only money ABOVE
+    // the plan moves it, which is why a shortfall cannot reach this branch.
+    const capitalStillToRaise = futureValueOfSip(params.requiredMonthly, remainingYears, rate);
+    const surplusAtRetirement = cumulativeSurplus * Math.pow(1 + rate, remainingYears);
+    const stillNeeded = Math.max(0, capitalStillToRaise - surplusAtRetirement);
+    adjustedRequiredMonthly = requiredMonthlySip(stillNeeded, remainingYears, rate);
+  }
+
+  return {
+    rawShiftMonths: raw * 12,
+    appliedShiftYears,
+    effectiveFireYears,
+    remainingYears,
+    cumulativeSurplus,
+    adjustedRequiredMonthly,
+    requiredMonthlyReduction: params.requiredMonthly - adjustedRequiredMonthly,
+  };
+}
+
+/**
+ * The FIRE horizon actually being tracked toward. Thin wrapper over
+ * `applyDeviation` so there is ONE owner of the asymmetry (rule 58) — callers
+ * that need only the date keep a simple signature, and cannot accidentally
+ * reimplement the floor.
+ */
 export function computeEffectiveFireYears(
   baselineYears: number,
   cumulativeDeviation: number,
   requiredMonthly: number,
 ): number {
-  const raw = deviationToTimeShiftYears(cumulativeDeviation, requiredMonthly);
-  return baselineYears + quantizeShiftToWholeMonths(raw);
+  return applyDeviation({ baselineYears, cumulativeDeviation, requiredMonthly }).effectiveFireYears;
 }
 
 export interface MonthlyContributionRecord {

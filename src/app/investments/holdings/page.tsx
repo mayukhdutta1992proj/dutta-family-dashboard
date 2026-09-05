@@ -115,6 +115,13 @@ interface HoldingRow {
   flags: string[];
   conflicts: { field: string; sourceA: string; valueA: number; sourceB: string; valueB: number }[];
   currentValueInr: number | null;
+  /** PRICE movement since the last daily mark — performance, and the only part
+   *  coloured. NULL when not comparable: no baseline, bought since, unpriced,
+   *  or a mark taken before unit counts were stored. Never zero as a stand-in. */
+  priceChangeInr?: number | null;
+  priceChangePct?: number | null;
+  /** Value added (+) or withdrawn (−) by units arriving or leaving. NOT a gain. */
+  newMoneyInr?: number | null;
 }
 
 /** A traffic light. Colour is never the only cue — every lamp sits beside
@@ -153,6 +160,10 @@ interface Coverage {
 
 interface HoldingsResponse {
   holdings: HoldingRow[];
+  /** Date of the mark the per-row change is measured against, or null when
+   *  there is no earlier mark yet. Shown, because a two-day-old comparison
+   *  must not read as "today". */
+  changeSince?: string | null;
   coverage: Coverage;
   portfolio: {
     /** The three sleeves, kept separate — nothing in one moves another. */
@@ -1734,20 +1745,32 @@ export default function HoldingsPage() {
               </p>
             ) : (
               <div className="overflow-x-auto mt-4">
-                <table className="w-full font-body text-sm min-w-[600px]">
+                {/* 🔴 NO `min-w`, and secondary columns COLLAPSE on small
+                    screens — the same pattern the Horizon page uses. A forced
+                    600px table made the whole page scroll sideways on a phone,
+                    with Value pushed off the edge, which is the one column that
+                    matters most. Folios and Units move INTO the first cell on
+                    mobile rather than disappearing. */}
+                <table className="w-full font-body text-sm">
+                  <caption className="caption-top text-left font-body text-[11px] text-white/35 pb-2">
+                    {data.changeSince
+                      ? `Gain and loss are PRICE movement against ${new Date(data.changeSince + 'T00:00:00Z').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })}, the last recorded mark. Money you added or withdrew is listed separately, not counted as a gain.`
+                      : 'No earlier mark yet — today is the first. Gain and loss appear from tomorrow.'}
+                  </caption>
                   <thead>
                     <tr className="border-b border-white/10">
-                      {['Scheme', 'Folios', 'Units', 'Value', ''].map((h, i) => (
+                      {[
+                        { label: 'Scheme', cls: 'text-left' },
+                        { label: 'Folios', cls: 'hidden lg:table-cell text-left' },
+                        { label: 'Units', cls: 'hidden sm:table-cell text-right' },
+                        { label: 'Value', cls: 'text-right' },
+                        { label: '', cls: 'text-right' },
+                      ].map((h, i) => (
                         <th
-                          key={h || i}
-                          // Header alignment must track the cell beneath it:
-                          // Units and Value are right-aligned numbers, and the
-                          // trailing action column is right-aligned too.
-                          className={`font-normal text-[10px] uppercase tracking-[0.14em] text-white/35 pb-2.5 whitespace-nowrap ${
-                            i === 2 || i === 3 || i === 4 ? 'text-right' : 'text-left'
-                          }`}
+                          key={h.label || i}
+                          className={`font-normal text-[10px] uppercase tracking-[0.14em] text-white/35 pb-2.5 whitespace-nowrap ${h.cls}`}
                         >
-                          {h}
+                          {h.label}
                         </th>
                       ))}
                     </tr>
@@ -1780,6 +1803,17 @@ export default function HoldingsPage() {
                               {h.lotRange && <span className="text-white/25"> · {h.lotRange}</span>}
                             </div>
                           )}
+                          {/* Mobile: the columns hidden above, restated here so
+                              nothing is lost rather than merely off-screen. */}
+                          <div className="sm:hidden text-white/45 text-xs mt-1 tabular-nums">
+                            {h.units.value.toFixed(3)} units
+                            {h.folios.length > 0 && (
+                              <span className="text-white/25"> · folio {h.folios.map((f) => f.folioNo).join(', ')}</span>
+                            )}
+                          </div>
+                          <div className="hidden sm:block lg:hidden text-white/30 text-xs mt-1 tabular-nums">
+                            {h.folios.length > 0 && <>folio {h.folios.map((f) => f.folioNo).join(', ')}</>}
+                          </div>
                           {h.flags.length > 0 && (
                             <div className="flex flex-wrap gap-1 mt-1.5">
                               {h.flags.map((f) => (
@@ -1793,7 +1827,7 @@ export default function HoldingsPage() {
                             </div>
                           )}
                         </td>
-                        <td className="py-3 text-white/50 text-xs">
+                        <td className="hidden lg:table-cell py-3 text-white/50 text-xs">
                           {h.folios.length === 0 ? (
                             <span className="text-white/25">{h.form === 'US' ? 'n/a' : '—'}</span>
                           ) : (
@@ -1807,12 +1841,43 @@ export default function HoldingsPage() {
                             ))
                           )}
                         </td>
-                        <td className="py-3 text-right tabular-nums">{h.units.value.toFixed(3)}</td>
+                        <td className="hidden sm:table-cell py-3 text-right tabular-nums">
+                          {h.units.value.toFixed(3)}
+                        </td>
                         <td className="py-3 text-right tabular-nums">
                           {h.currentValueInr === null ? (
                             <span className="text-white/25">no NAV</span>
                           ) : (
                             inr(h.currentValueInr)
+                          )}
+                          {/* 🔴 PERFORMANCE AND CONTRIBUTIONS ARE DIFFERENT
+                              THINGS. Only price movement is coloured; money you
+                              put in is reported beneath in a neutral tone. A
+                              single value delta showed a ₹1,100 contribution as
+                              a ₹1,100 green gain — see splitValueChange(). */}
+                          {typeof h.priceChangeInr === 'number' && typeof h.priceChangePct === 'number' && (
+                            <div
+                              className={`text-[11px] mt-0.5 tabular-nums ${
+                                h.priceChangeInr > 0
+                                  ? 'text-emerald-300'
+                                  : h.priceChangeInr < 0
+                                    ? 'text-red-300'
+                                    : 'text-white/35'
+                              }`}
+                            >
+                              {h.priceChangeInr > 0 ? '+' : h.priceChangeInr < 0 ? '−' : ''}
+                              {inr(Math.abs(h.priceChangeInr))}
+                              <span className="opacity-60">
+                                {' '}({h.priceChangePct > 0 ? '+' : h.priceChangePct < 0 ? '−' : ''}
+                                {Math.abs(h.priceChangePct).toFixed(2)}%)
+                              </span>
+                            </div>
+                          )}
+                          {typeof h.newMoneyInr === 'number' && Math.abs(h.newMoneyInr) >= 1 && (
+                            <div className="text-[11px] mt-0.5 tabular-nums text-white/40">
+                              {h.newMoneyInr > 0 ? '+' : '−'}
+                              {inr(Math.abs(h.newMoneyInr))} {h.newMoneyInr > 0 ? 'added' : 'withdrawn'}
+                            </div>
                           )}
                         </td>
                         <td className="py-3 text-right">

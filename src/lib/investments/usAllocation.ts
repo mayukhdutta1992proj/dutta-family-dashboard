@@ -104,11 +104,14 @@ export function splitAcrossBuckets(amountInr: number, kind: UsAssetKind): Bucket
 export interface UsHolding {
   symbol: string;
   /**
-   * The ledger key for this holding (`US:<investment_code>` — rule 45). Carried
-   * through so a consumer can reference the HOLDING rather than its display
-   * name; `symbol` is a label and is not a valid key.
+   * The ledger key for this holding (`US:<investment_code>` — rule 45).
+   *
+   * 🔴 REQUIRED, and it is this sleeve's IDENTITY — allocation targets, gaps and
+   * lookups are all keyed on it. `symbol` is a display label that is not unique
+   * (rule 40), and using it as the identity silently merged two ledger rows
+   * that shared a name.
    */
-  key?: string;
+  key: string;
   name?: string;
   kind: UsAssetKind;
   /** Current market value, INR. */
@@ -117,8 +120,8 @@ export interface UsHolding {
 
 export interface AllocationRow {
   symbol: string;
-  /** Ledger key, passed through from the holding. */
-  key?: string;
+  /** Ledger key, passed through from the holding. Unique; `symbol` is not. */
+  key: string;
   name?: string;
   kind: UsAssetKind;
   amountInr: number;
@@ -160,18 +163,26 @@ export function allocateSleeve(
   sleeveAmount: number,
   holdings: UsHolding[],
   targetWeights?: Record<string, number>,
-): { symbol: string; amountInr: number; resultingSleeveWeight: number; reason: string }[] {
+): { key: string; symbol: string; amountInr: number; resultingSleeveWeight: number; reason: string }[] {
   if (sleeveAmount <= 0 || holdings.length === 0) return [];
 
   const currentTotal = holdings.reduce((s, h) => s + Math.max(0, h.valueInr), 0);
   const postTotal = currentTotal + sleeveAmount;
 
-  // Resolve targets: explicit, else current weights, else equal weight when
-  // the sleeve is empty (a brand-new sleeve has no weights to preserve).
+  // 🔴 IDENTITY IS `key`, NEVER `symbol`. `symbol` is a DISPLAY NAME — INDmoney's
+  // US rows carry no ticker (rule 31) — and it is not unique: the ledger has
+  // held the same position twice under two key schemes, so "Vanguard S&P 500
+  // ETF" named two different rows. Keying the targets, gaps and the final
+  // `holdings.find()` on the name made both rows resolve to the SAME holding,
+  // so one row of every pair carried another holding's key — and a contribution
+  // saved from it would have been recorded against the wrong position. Rule 40
+  // says a name is never a unique key; this is that rule in the US sleeve.
   const targets: Record<string, number> = {};
   let targetSum = 0;
   for (const h of holdings) {
     let t: number;
+    // Caller-supplied weights are keyed by SYMBOL (the public shape), so they
+    // are looked up by name — but they never become the identity.
     if (targetWeights && targetWeights[h.symbol] !== undefined) {
       t = targetWeights[h.symbol];
     } else if (currentTotal > 0) {
@@ -179,7 +190,7 @@ export function allocateSleeve(
     } else {
       t = 1 / holdings.length;
     }
-    targets[h.symbol] = t;
+    targets[h.key] = t;
     targetSum += t;
   }
   if (targetSum > 0) {
@@ -188,18 +199,18 @@ export function allocateSleeve(
 
   // Gap to target, measured against the POST-contribution total.
   const gaps = holdings.map((h) => {
-    const targetValue = postTotal * targets[h.symbol];
-    return { symbol: h.symbol, gap: Math.max(0, targetValue - Math.max(0, h.valueInr)) };
+    const targetValue = postTotal * targets[h.key];
+    return { key: h.key, gap: Math.max(0, targetValue - Math.max(0, h.valueInr)) };
   });
   const gapSum = gaps.reduce((s, g) => s + g.gap, 0);
 
   // If every position is already at or above target, fall back to target
   // weights so the money still goes somewhere sensible.
   const basis = gapSum > 0
-    ? gaps.map((g) => ({ symbol: g.symbol, share: g.gap / gapSum }))
-    : holdings.map((h) => ({ symbol: h.symbol, share: targets[h.symbol] }));
+    ? gaps.map((g) => ({ key: g.key, share: g.gap / gapSum }))
+    : holdings.map((h) => ({ key: h.key, share: targets[h.key] }));
 
-  const raw = basis.map((b) => ({ symbol: b.symbol, amountInr: sleeveAmount * b.share }));
+  const raw = basis.map((b) => ({ key: b.key, amountInr: sleeveAmount * b.share }));
 
   // Round to whole rupees, pushing any residue onto the largest row so the
   // sleeve total is exact.
@@ -212,9 +223,9 @@ export function allocateSleeve(
   }
 
   return rounded.map((r) => {
-    const h = holdings.find((x) => x.symbol === r.symbol)!;
+    const h = holdings.find((x) => x.key === r.key)!;
     const resulting = postTotal > 0 ? (Math.max(0, h.valueInr) + r.amountInr) / postTotal : 0;
-    const target = targets[r.symbol];
+    const target = targets[r.key];
     const drift = resulting - target;
 
     let reason: string;
@@ -227,11 +238,7 @@ export function allocateSleeve(
     } else {
       reason = `Near target weight (${(target * 100).toFixed(0)}%) — small top-up to hold the shape.`;
     }
-    if (Math.abs(drift) > 0.02) {
-      reason += ` Still ${drift < 0 ? 'under' : 'over'} by ${Math.abs(drift * 100).toFixed(1)}pp after this month.`;
-    }
-
-    return { symbol: r.symbol, amountInr: r.amountInr, resultingSleeveWeight: resulting, reason };
+    return { key: r.key, symbol: h.symbol, amountInr: r.amountInr, resultingSleeveWeight: resulting, reason };
   });
 }
 
@@ -272,7 +279,7 @@ export function planUsContribution(opts: {
     kind: UsAssetKind,
   ): AllocationRow[] =>
     allocs.map((a) => {
-      const h = opts.holdings.find((x) => x.symbol === a.symbol)!;
+      const h = opts.holdings.find((x) => x.key === a.key)!;
       return {
         symbol: a.symbol,
         key: h.key,

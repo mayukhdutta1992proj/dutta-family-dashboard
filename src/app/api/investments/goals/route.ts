@@ -15,13 +15,13 @@ import {
   CustomGoal,
   GOALS_CONFIG_2026_08_28,
   calculateFireCorpus,
+  elapsedPlanYears,
   foldedGoalWithdrawals,
+  retirementDateIso,
   evaluateCustomGoals,
   futureValue,
-  requiredMonthlyForExistingGoals,
-  requiredMonthlySip,
 } from '@/lib/investments/goals';
-import { loadAccumulatedBalances } from '@/lib/investments/investmentStore';
+import { loadAccumulatedBalances, loadRequiredMonthly } from '@/lib/investments/investmentStore';
 
 
 const COLLECTION = 'investment_custom_goals';
@@ -56,6 +56,13 @@ function officialGoalsSummary(
   rate: number,
   fixedIncomeToday: number | null,
   marketPortfolioToday: number | null,
+  /**
+   * 🔴 THE requirement, read from `loadRequiredMonthly()` — the single owner
+   * (rule 58). It is the surplus-ADJUSTED figure, so this table and the month
+   * tracker above it show the same number. Passed in rather than recomputed:
+   * this function has no I/O and the surplus depends on recorded months.
+   */
+  requiredMonthly: { adjustedInr: number; baselineInr: number; reductionInr: number },
 ) {
   const config = GOALS_CONFIG_2026_08_28;
   const fireInputs = {
@@ -69,9 +76,15 @@ function officialGoalsSummary(
     // House and marriage are now withdrawals INSIDE this corpus, each on its
     // own line but inside one total (user, 2026-08-31).
     additionalLumpWithdrawals: foldedGoalWithdrawals(config),
+    // 🔴 The runway shrinks; the target date does not. Without this the
+    // portfolio was projected as though a fresh 15 years remained on every
+    // recalculation (PROJECT_MEMORY §74).
+    elapsedYears: elapsedPlanYears(config),
   };
   const fire = calculateFireCorpus(fireInputs);
-  const fireMonthly = requiredMonthlySip(fire.netNewInvestingNeeded, config.fire.yearsToRetirement, rate);
+  // House and marriage are folded INSIDE this corpus, so the FIRE row's monthly
+  // IS the combined requirement — the same value `totalRequiredMonthly` reports.
+  const fireMonthly = requiredMonthly.adjustedInr;
   const fixedIncomeIsLive = fixedIncomeToday !== null;
 
   const houseNominal = futureValue({
@@ -101,6 +114,10 @@ function officialGoalsSummary(
       fixedIncomeIsLive,
       netNewInvestingNeeded: fire.netNewInvestingNeeded,
       yearsToTarget: config.fire.yearsToRetirement,
+      /** What is LEFT of that, and the date it ends. The plan length alone
+       *  cannot show that the clock is moving. */
+      remainingYears: fire.remainingYears,
+      retirementDate: retirementDateIso(config),
       requiredMonthly: fireMonthly,
       // "Total amounts accommodated so far" — one headline figure, with the two
       // legs beside it because they compound at different rates.
@@ -129,12 +146,12 @@ function officialGoalsSummary(
       }),
       fundedFromFireCorpus: true,
     },
-    // Same inputs as the FIRE row above, so the two figures agree. With house
-    // and marriage folded in there is exactly ONE requirement, and this is it.
-    totalRequiredMonthly: requiredMonthlyForExistingGoals(config, rate, {
-      marketPortfolioToday: marketPortfolioToday ?? 0,
-      fixedIncomeToday: fireInputs.existingFixedIncomeToday,
-    }),
+    // Same value as the FIRE row above — with house and marriage folded in
+    // there is exactly ONE requirement, and it comes from one owner.
+    totalRequiredMonthly: requiredMonthly.adjustedInr,
+    /** What it was reduced FROM, for the caption only — never a rival figure. */
+    baselineRequiredMonthly: requiredMonthly.baselineInr,
+    requiredReduction: requiredMonthly.reductionInr,
   };
 }
 
@@ -175,10 +192,11 @@ export async function GET(request: NextRequest) {
   const balances = await loadAccumulatedBalances();
   const fixedIncomeToday = balances.fixedIncomeIsLive ? balances.fixedIncomeToday : null;
   const marketPortfolioToday = balances.marketIsLive ? balances.marketPortfolioToday : null;
+  const requiredMonthly = await loadRequiredMonthly({ assumedReturnRate: 0.11 });
 
   return NextResponse.json({
     monthlyPool,
-    officialGoals: officialGoalsSummary(0.11, fixedIncomeToday, marketPortfolioToday),
+    officialGoals: officialGoalsSummary(0.11, fixedIncomeToday, marketPortfolioToday, requiredMonthly),
     customGoals: evaluations,
     customGoalsError,
   });

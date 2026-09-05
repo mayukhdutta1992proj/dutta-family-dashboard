@@ -12,20 +12,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb, withFirestoreRetry } from '@/lib/firebaseAdmin';
 import { isInvestmentsAccessRequest } from '@/lib/authGuard';
-import { loadAccumulatedBalances } from '@/lib/investments/investmentStore';
-import { upsertMonthlyContribution } from '@/lib/investments/investmentStore';
+import type { RequiredMonthly } from '@/lib/investments/investmentStore';
+import { loadRequiredMonthly, upsertMonthlyContribution } from '@/lib/investments/investmentStore';
 import {
-  GOALS_CONFIG_2026_08_28,
+  DEFAULT_ASSUMED_RETURN_RATE,
   MonthlyContributionRecord,
-  computeEffectiveFireYears,
   computeShortfall,
-  monthlyDeviation,
-  rawShiftMonths,
-  requiredMonthlyForExistingGoals,
 } from '@/lib/investments/goals';
 
 const RECORDS_COLLECTION = 'investment_monthly_contributions';
-const ASSUMED_RETURN_RATE = 0.11;
+// One owner for the rate (rule 58) — a local 0.11 here and a different default
+// in goals.ts is exactly how two "required per month" figures diverged before.
+const ASSUMED_RETURN_RATE = DEFAULT_ASSUMED_RETURN_RATE;
 
 async function guard(request: NextRequest) {
   if (!(await isInvestmentsAccessRequest(request))) {
@@ -42,27 +40,39 @@ function recordId(year: number, month: number): string {
 }
 
 /**
- * Cumulative deviation is DERIVED by summing every record, not maintained as
- * a stored running total. That removes a whole class of bug: no fold flags,
- * no double-counting, and editing a past month simply changes the sum. The
- * record count here is one row per month, so summing them is cheap.
+ * Shapes one `RequiredMonthly` into this endpoint's response fields.
+ *
+ * 🔴 THE COMPUTATION LIVES IN `loadRequiredMonthly()`, NOT HERE (rule 58). This
+ * route, `/api/investments/goals` and `upsertMonthlyContribution()` all read
+ * the same figure from that one owner — three copies under the same label is
+ * how two different "required per month" values once shared a screen (§66).
  */
-async function loadAllRecords(): Promise<MonthlyContributionRecord[]> {
-  const db = getAdminDb();
-  const snap = await withFirestoreRetry(() => db.collection(RECORDS_COLLECTION).get());
-  return snap.docs.map((d) => d.data() as MonthlyContributionRecord);
-}
-
-function summarise(records: MonthlyContributionRecord[], requiredAmount: number) {
-  const cumulativeDeviation = records.reduce((sum, r) => sum + (r.deviation ?? 0), 0);
-  const baselineFireYears = GOALS_CONFIG_2026_08_28.fire.yearsToRetirement;
+function summarise(required: RequiredMonthly) {
   return {
-    cumulativeDeviation,
-    baselineFireYears,
-    effectiveFireYears: computeEffectiveFireYears(baselineFireYears, cumulativeDeviation, requiredAmount),
+    cumulativeDeviation: required.cumulativeDeviationInr,
+    baselineFireYears: required.baselineFireYears,
+    effectiveFireYears: required.effectiveFireYears,
     /** Unquantized drift, so the UI can show what's accumulating but not yet applied. */
-    pendingShiftMonths: rawShiftMonths(cumulativeDeviation, requiredAmount),
-    monthsRecorded: records.length,
+    pendingShiftMonths: required.rawShiftMonths,
+    /**
+     * `requiredAmount` in the response IS `adjustedInr` — the surplus-reduced
+     * figure, displayed everywhere and stamped onto every record. `baseline`
+     * ships alongside only so the page can caption what it was reduced FROM;
+     * it is never rendered as a rival "required per month".
+     */
+    cumulativeSurplus: required.cumulativeSurplusInr,
+    baselineRequiredAmount: required.baselineInr,
+    requiredReduction: required.reductionInr,
+    monthsRecorded: required.monthsRecorded,
+    /** The clock: how much of the plan is served, what is left, and the fixed
+     *  date it ends. Without these the page cannot show that time is passing. */
+    elapsedYears: required.elapsedYears,
+    remainingYears: required.remainingYears,
+    retirementDate: required.retirementDate,
+    /** False when the portfolio/fixed-income read failed. The requirement is
+     *  then OVERSTATED (it nets nothing off), and the page must say so rather
+     *  than presenting a plausible wrong number as fact — rule 36. */
+    balancesAreLive: required.balancesAreLive,
   };
 }
 
@@ -76,35 +86,26 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'year and month are required.' }, { status: 400 });
   }
 
-  // 🔴 SAME INPUTS AS /api/investments/goals. Computed without the
-  // already-accumulated balances, this endpoint returned ₹3,16,582 while the
-  // goals endpoint returned ₹2,79,921 — and the Goals page renders BOTH as
-  // "required per month". See accumulatedBalances.ts.
-  const balances = await loadAccumulatedBalances();
-  const requiredAmount = requiredMonthlyForExistingGoals(GOALS_CONFIG_2026_08_28, ASSUMED_RETURN_RATE, {
-    marketPortfolioToday: balances.marketPortfolioToday,
-    fixedIncomeToday: balances.fixedIncomeToday,
-  });
+  const required = await loadRequiredMonthly({ assumedReturnRate: ASSUMED_RETURN_RATE });
+  const requiredAmount = required.adjustedInr;
 
-  // Same resilience pattern as every other route in this feature: a transient
-  // Firestore failure degrades to a plausible default rather than crashing to
-  // an empty 500. See PROJECT_MEMORY §19-21, §24.
-  let records: MonthlyContributionRecord[] = [];
-  let recordsError: string | null = null;
+  // The month's own record still needs a direct read; the summary above already
+  // reflects every record via the shared loader.
+  let existing: MonthlyContributionRecord | null = null;
   try {
-    records = await loadAllRecords();
+    const db = getAdminDb();
+    const snap = await withFirestoreRetry(() => db.collection(RECORDS_COLLECTION).doc(recordId(year, month)).get());
+    existing = snap.exists ? (snap.data() as MonthlyContributionRecord) : null;
   } catch {
-    recordsError = 'Could not load your recorded months right now.';
+    // Falls through to the shared loader's own error, reported below.
   }
-
-  const existing = records.find((r) => r.year === year && r.month === month) ?? null;
 
   return NextResponse.json({
     record: existing,
     requiredAmount,
     shortfall: existing ? computeShortfall(requiredAmount, existing.actualAmount) : 0,
-    ...summarise(records, requiredAmount),
-    recordsError,
+    ...summarise(required),
+    recordsError: required.recordsError,
   });
 }
 
@@ -139,15 +140,14 @@ export async function POST(request: NextRequest) {
       assumedReturnRate: ASSUMED_RETURN_RATE,
     });
     const requiredAmount = record.requiredAmount;
-
-    const records = await loadAllRecords();
+    const required = await loadRequiredMonthly({ assumedReturnRate: ASSUMED_RETURN_RATE });
 
     return NextResponse.json({
       record,
       requiredAmount,
       shortfall: computeShortfall(requiredAmount, actualAmount),
-      ...summarise(records, requiredAmount),
-      recordsError: null,
+      ...summarise(required),
+      recordsError: required.recordsError,
     });
   } catch {
     return NextResponse.json({ error: 'Could not save this month — please try again.' }, { status: 502 });

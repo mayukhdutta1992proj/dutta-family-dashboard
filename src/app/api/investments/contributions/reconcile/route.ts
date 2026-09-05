@@ -125,14 +125,35 @@ export async function POST(request: NextRequest) {
     // already contains this month's money, and report a large phantom "over".
     // Recording `reconciledAmountInr` is the other half: only the delta above it
     // is outstanding next time.
-    const rebasedRows = record.rows.map((r) => ({
-      ...r,
-      reconciledAmountInr: r.amountInr,
-      baselineCostBasisInr: currentCostBasis.get(r.key) ?? r.baselineCostBasisInr ?? null,
-      baselineUnits: currentUnits.get(r.key) ?? r.baselineUnits ?? null,
-      // The from-to arrow describes the last EDIT, and this is not one.
-      previousAmountInr: null,
-    }));
+    //
+    // 🔴 ONLY RE-BASE A ROW THAT HAD SOMETHING OUTSTANDING. Reconciling is
+    // repeatable, and re-basing unconditionally meant a second run moved every
+    // baseline to today's cost basis — including rows with nothing left to
+    // confirm. Money that landed between the two runs was then absorbed into
+    // the baseline without ever being attributed, and a later top-up measured
+    // from the inflated figure and reported `no_movement` for a contribution
+    // that had genuinely gone in.
+    //
+    //   plan 10,000, basis 100,000 -> lands (110,000) -> reconcile: matched
+    //   another 5,000 lands (115,000) -> reconcile AGAIN: nothing outstanding,
+    //   but the baseline moved to 115,000 -> raise the plan to 15,000 and the
+    //   real 5,000 is invisible.
+    //
+    // A row with nothing outstanding keeps its baseline, because there is
+    // nothing to confirm and therefore nothing to measure from anew.
+    const outstandingByKey = new Map(result.rows.map((r) => [r.key, r.plannedInr]));
+    const rebasedRows = record.rows.map((r) => {
+      const hadOutstanding = (outstandingByKey.get(r.key) ?? 0) > 0;
+      if (!hadOutstanding) return { ...r, previousAmountInr: null };
+      return {
+        ...r,
+        reconciledAmountInr: r.amountInr,
+        baselineCostBasisInr: currentCostBasis.get(r.key) ?? r.baselineCostBasisInr ?? null,
+        baselineUnits: currentUnits.get(r.key) ?? r.baselineUnits ?? null,
+        // The from-to arrow describes the last EDIT, and this is not one.
+        previousAmountInr: null,
+      };
+    });
 
     const updated: ContributionRecord = {
       ...record,

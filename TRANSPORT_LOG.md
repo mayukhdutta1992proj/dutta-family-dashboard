@@ -175,3 +175,85 @@ remove. Confirmed by a full tree diff — 0 deletions.
   an `/investments` load immediately after deploy.
 - Still uncovered by tests: `exitEvaluator`, `tiltEngine`, and any Playwright
   spec for `/investments` or the access-control flow.
+
+---
+
+## Transport #8
+
+**Date:** 2026-09-05
+**From:** `C:\Users\Mayuk\Downloads\New folder\dutta-dashboard` (working copy)
+**To:** `D:\Family-Final\dutta-dashboard` (git repo / Vercel source)
+**Base commit in `D` before transport:** `f36f65f` "Add investment horizon", tree clean.
+
+**16 files — 14 source + both doc files. No new files, no renames, no deletions.**
+
+```
+src/lib/investments/      goals.ts  contributions.ts  holdings.ts
+                          investmentStore.ts  usAllocation.ts
+src/app/api/investments/  contributions/route.ts  contributions/reconcile/route.ts
+                          goals/route.ts  goals/monthly/route.ts  holdings/route.ts
+src/app/investments/      page.tsx  goals/page.tsx  holdings/page.tsx
+tests/unit/               investments.test.mts
+CLAUDE.md  PROJECT_MEMORY.md
+```
+
+### What changed (CLAUDE.md rules 60–71, PROJECT_MEMORY §71–81)
+
+- **FIRE horizon is one-directional** (§71). Behind plan pushes the date out;
+  ahead of plan holds it and lowers the requirement instead. The reduction
+  spreads over the REMAINING months, per the user's ₹500-over-9 specification.
+- **The FIRE clock now runs** (§74). `yearsToRetirement` was a hardcoded 15 that
+  nothing decremented, so syncing money in produced phantom relief — ₹2,48,590
+  decaying to ₹2,13,733 within a year with the date no closer. The plan is
+  anchored to `startedOn`; the TARGET stays fixed at its date while the
+  PROJECTIONS use the remaining runway.
+- **FIRE reads the synced ledger alone** (§73). A typed amount never moves a
+  FIRE figure; being ahead lowers the requirement via the sync that follows.
+  This deleted the surplus double-credit rather than guarding it.
+- **US sleeve double-count fixed** (§72). Every US position existed twice under
+  two key schemes; the portfolio read ₹34,79,290 against a true ₹34,55,017.
+  Six ticker-keyed rows deleted (backed up first, verified by re-reading);
+  `US:<digits>` now enforced, and the sleeve's identity is the KEY, not the name.
+- **Save writes only what the user set** (§76), and the month's total is derived
+  from the MERGED record, never the submission (§78) — a second save was
+  overwriting the month rather than adding to it.
+- **The save merge is now pure and tested** (§79) — `mergeContributionRows()`.
+- **Reconciling is idempotent** (§80). The second run was re-basing rows with
+  nothing outstanding, absorbing money that landed in between and later
+  reporting `no_movement` for a contribution that had genuinely gone in.
+- **Price movement split from new money** (§81). A bare value delta showed a
+  ₹1,100 contribution as a ₹1,100 green gain.
+- Also: per-fund "already invested" badges, blank amount inputs, mobile-collapsing
+  Holdings table, auto-refresh paused during edits (§75).
+
+**Verification (in `D:\Family-Final\dutta-dashboard`, after transport):**
+`npm run build` ✅ compiled · `npm run lint` ✅ 0 errors (5 pre-existing
+`media-files` warnings) · `npm run test:unit` ✅ **41/41 passing** (was 24).
+All 16 files confirmed byte-identical to the working copy; `git status` shows
+exactly 16 modified and **0 deletions**.
+
+**No dependency changes** — `package.json` untouched. The unit suite still runs
+on Node's built-in runner via `tsx`.
+
+**Notes / follow-ups:**
+
+- **Firestore data was repaired in the working copy's live project during this
+  session, and that data is SHARED with production** — it is the same Firebase
+  project, so no action is needed on deploy, but be aware the fixes are already
+  live: six duplicate US holdings deleted, and September's contribution header
+  re-derived from its rows (₹20,000 → ₹1,00,000, with the monthly record's
+  `actualAmount` and `deviation` corrected alongside).
+- **New collection: `investment_value_snapshots`** — one document per date,
+  written by the holdings GET with `create()`. Holds each holding's value and
+  unit count so the Holdings page can show price movement separately from
+  contributions. `units` is optional on read; marks written before it existed
+  cannot be split and correctly show nothing.
+- 🔴 **The price/new-money split shows nothing until a mark exists that carries
+  units.** The only stored mark (2026-09-04) predates the field. The first
+  Holdings load after deploy writes today's; the comparison begins the day after.
+  This will look like the feature is not working — it is working correctly.
+- **Verified by tests and type-checking, not in a browser:** the reconcile
+  idempotency fix, the merge extraction, and the price/new-money split. The dev
+  session expired before those three could be exercised live.
+- Still uncovered by tests: `exitEvaluator`, `tiltEngine`, and any Playwright
+  spec for `/investments` or the access-control flow.

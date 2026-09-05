@@ -256,10 +256,31 @@ export function isValidIsin(isin: string): boolean {
  */
 const SYNTHETIC_KEY_PREFIXES = ['US:', 'DEMAT:'] as const;
 
+/**
+ * A `US:` key must be `US:<digits>` — INDmoney's numeric `investment_code`.
+ *
+ * 🔴 THIS SHAPE IS ENFORCED BECAUSE A SECOND KEY SCHEME GOT IN. The prefix
+ * check alone accepted any suffix, so the same six US positions were written a
+ * second time as `US:VOO`, `US:QQQ`, `US:NVDA`… beside their real
+ * `US:118951`, `US:112491`, `US:115382` rows. Firestore ids were unique, so
+ * nothing complained — but the ledger then held every US holding TWICE. The
+ * portfolio total double-counted the sleeve (₹24,331), which inflated
+ * accumulated savings and understated the required monthly contribution; the
+ * contribution plan split US money across 12 rows instead of 6; and two rows
+ * sharing a display name produced duplicate React keys, which is the only
+ * reason it was noticed at all.
+ *
+ * A ticker is not an `investment_code`. Refusing the shape at the door is what
+ * stops a third scheme appearing later — `import-indmoney` already writes only
+ * the numeric form, so nothing legitimate is excluded.
+ */
+const US_KEY_PATTERN = /^US:\d+$/;
+
 /** A real ISIN, or one of the documented synthetic keys. */
 export function isValidHoldingKey(key: string): boolean {
   const k = key.trim().toUpperCase();
   if (isValidIsin(k)) return true;
+  if (k.startsWith('US:')) return US_KEY_PATTERN.test(k);
   return SYNTHETIC_KEY_PREFIXES.some((p) => k.startsWith(p) && k.length > p.length + 2);
 }
 
@@ -739,4 +760,66 @@ export function portfolioValue(
     }
   }
   return { total, valued, unvalued };
+}
+
+// ── Change since the last daily mark ────────────────────────────────────────
+
+export interface ValueChange {
+  /** What the PRICE did: performance, and the only thing coloured green/red. */
+  priceChangeInr: number;
+  /** Price change against the value that was already there. */
+  priceChangePct: number;
+  /** Value added (+) or removed (−) by units arriving or leaving. Not performance. */
+  newMoneyInr: number;
+}
+
+/**
+ * Splits a holding's change in value into PRICE MOVEMENT and NEW MONEY.
+ *
+ * 🔴 A BARE VALUE DELTA IS MISLEADING EXACTLY WHEN IT IS MOST LOOKED AT. Value
+ * is `units × price`, so it moves for two unrelated reasons: the fund gained or
+ * lost, or the user bought or sold. Reporting the difference as one number
+ * meant that the first Holdings view after a sync showed a ₹1,100 contribution
+ * as a ₹1,100 green "gain" — the fund had done nothing. The user asked how
+ * their funds were *growing*, and a position delta does not answer that.
+ *
+ * The decomposition is exact, not an approximation:
+ *
+ *   price    = unitsBefore × (priceNow − priceBefore)
+ *   newMoney = (unitsNow − unitsBefore) × priceNow
+ *   ------------------------------------------------
+ *   sum      = unitsNow×priceNow − unitsBefore×priceBefore = valueNow − valueBefore
+ *
+ * Prices are DERIVED as `value ÷ units` rather than stored separately, because
+ * that is precisely how `currentValue()` built the value in the first place —
+ * storing a second copy would let the two disagree.
+ *
+ * Both edges degenerate safely: with no units before, nothing could have moved
+ * in price, so the whole change is new money; with no units now, the position
+ * is gone and the whole change is a withdrawal.
+ */
+export function splitValueChange(opts: {
+  valueBefore: number;
+  unitsBefore: number;
+  valueNow: number;
+  unitsNow: number;
+}): ValueChange {
+  const { valueBefore, unitsBefore, valueNow, unitsNow } = opts;
+  const total = valueNow - valueBefore;
+  const pct = (n: number) => (valueBefore > 0 ? (n / valueBefore) * 100 : 0);
+
+  // Nothing held before: there was no price to move.
+  if (!(unitsBefore > 0)) return { priceChangeInr: 0, priceChangePct: 0, newMoneyInr: total };
+  // Nothing held now: the position left; none of the change is performance.
+  if (!(unitsNow > 0)) return { priceChangeInr: 0, priceChangePct: 0, newMoneyInr: total };
+
+  const priceBefore = valueBefore / unitsBefore;
+  const priceNow = valueNow / unitsNow;
+
+  const priceChangeInr = unitsBefore * (priceNow - priceBefore);
+  // Taken as the REMAINDER rather than recomputed, so the two parts always sum
+  // to the total exactly — no floating-point gap for the reader to notice.
+  const newMoneyInr = total - priceChangeInr;
+
+  return { priceChangeInr, priceChangePct: pct(priceChangeInr), newMoneyInr };
 }

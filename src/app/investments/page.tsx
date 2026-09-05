@@ -36,8 +36,10 @@ interface BucketAmounts {
 
 interface AllocationRow {
   symbol: string;
-  /** Ledger key (`US:<code>`) — required to record a contribution. */
-  key?: string;
+  /** Ledger key (`US:<code>`) — required to record a contribution, and the
+   *  row's IDENTITY for React keys and pins. `symbol` is a display name and is
+   *  not unique (rule 40). */
+  key: string;
   name?: string;
   kind: 'etf' | 'stock';
   amountInr: number;
@@ -251,6 +253,23 @@ export default function InvestmentsPage() {
   const [reconcile, setReconcile] = useState<ReconcileState | null>(null);
   const [reconcileError, setReconcileError] = useState<string | null>(null);
   const [savedMonths, setSavedMonths] = useState<string[] | null>(null);
+  /**
+   * What is already SAVED for this month, per holding key. Read back from the
+   * contribution ledger so each fund can show what has been committed to it —
+   * without it the page could tell you the month was saved but not where the
+   * money went, which is the question the user actually had.
+   */
+  const [savedRows, setSavedRows] = useState<Record<string, number>>({});
+  /**
+   * Raw text for the amount inputs, while they are being typed.
+   *
+   * 🔴 A NUMERIC `value` CANNOT BE EMPTY. Binding the input straight to the
+   * computed amount meant clearing the field wrote 0 to the pin, and 0 rendered
+   * straight back as "0" — so the user had to select-and-replace a zero on
+   * every row instead of just typing. The draft holds the literal keystrokes;
+   * the pin holds the number.
+   */
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [refreshingSignal, setRefreshingSignal] = useState(false);
 
@@ -278,6 +297,23 @@ export default function InvestmentsPage() {
   const monthlyRef = useRef(monthly);
   const lastFetchAtRef = useRef(0);
 
+  /**
+   * True while there is unsaved work on this page.
+   *
+   * 🔴 THE AUTO-REFRESH WAS DESTROYING EDITS IN PROGRESS. `load()` deliberately
+   * clears every override (`setPins({})` / `setUsPins({})`) because overrides
+   * are proportioned against the engine's suggested figures, and a refreshed
+   * plan invalidates them — that part is correct. But the 5-minute timer called
+   * `load()` regardless of what the user was doing, so amounts typed but not
+   * yet saved simply vanished mid-entry.
+   *
+   * A ref, not state, so the interval's closure sees the CURRENT value without
+   * the effect having to list it as a dependency — which would tear down and
+   * recreate the timer on every keystroke, the same trap the `user?.email`
+   * dependency below already documents.
+   */
+  const hasUnsavedEditsRef = useRef(false);
+
   // Keep the ref in sync. This must live in its own effect, not a render-time
   // assignment — React's rules-of-hooks lint (correctly) flags writing a ref
   // during render as a side effect, even though it doesn't affect this
@@ -285,6 +321,13 @@ export default function InvestmentsPage() {
   useEffect(() => {
     monthlyRef.current = monthly;
   }, [monthly]);
+
+  const hasUnsavedEdits =
+    Object.keys(pins).length > 0 || Object.keys(usPins).length > 0 || added.length > 0;
+
+  useEffect(() => {
+    hasUnsavedEditsRef.current = hasUnsavedEdits;
+  }, [hasUnsavedEdits]);
 
   // Same three-condition guard as /finance.
   useEffect(() => {
@@ -334,6 +377,9 @@ export default function InvestmentsPage() {
         setPins({});
         setAdded([]);
         setUsPins({});
+        // A stale draft would re-anchor an input to a figure the engine no
+        // longer suggests, while still looking like the engine's own number.
+        setDrafts({});
       } else toast.error('Could not load the allocation.');
     } catch {
       toast.error('Could not load the allocation.');
@@ -366,7 +412,7 @@ export default function InvestmentsPage() {
   const loadContributions = useCallback(async (): Promise<{ apply: () => void } | null> => {
     try {
       const { body } = await fetchJsonWithRetry<{
-        records: { month: string }[] | null;
+        records: { month: string; rows?: { key: string; amountInr: number }[] }[] | null;
         reconcile: ReconcileState | null;
         error?: string;
       }>('/api/investments/contributions', { isSoftFailure: (b) => !!(b as { error?: string } | null)?.error });
@@ -381,7 +427,17 @@ export default function InvestmentsPage() {
       }
       const months = body.records.map((r) => r.month);
       const rec = body.reconcile;
-      return { apply: () => { setReconcileError(null); setSavedMonths(months); setReconcile(rec); } };
+      const thisMonth = body.records.find((r) => r.month === monthKey(new Date()));
+      const saved: Record<string, number> = {};
+      for (const row of thisMonth?.rows ?? []) saved[row.key] = row.amountInr;
+      return {
+        apply: () => {
+          setReconcileError(null);
+          setSavedMonths(months);
+          setReconcile(rec);
+          setSavedRows(saved);
+        },
+      };
     } catch {
       return { apply: () => { setReconcileError('Could not read your saved contributions.'); setSavedMonths(null); } };
     }
@@ -499,12 +555,19 @@ export default function InvestmentsPage() {
 
     const tick = () => {
       if (document.hidden) return;
+      // 🔴 NEVER REFRESH OVER UNSAVED WORK. A refresh resets every override, so
+      // firing one while the user is part-way through entering amounts throws
+      // their work away with no warning and no undo. Deferring costs at most a
+      // slightly stale plan; clobbering costs the user their input.
+      if (hasUnsavedEditsRef.current) return;
       load(Number(monthlyRef.current) || 0);
     };
     const intervalId = setInterval(tick, REFRESH_INTERVAL_MS);
 
     const onVisibilityChange = () => {
       if (document.hidden) return;
+      // `tick` applies the unsaved-edits guard itself, so coming back to the
+      // tab cannot wipe edits either.
       if (Date.now() - lastFetchAtRef.current >= REFRESH_INTERVAL_MS) tick();
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -530,16 +593,46 @@ export default function InvestmentsPage() {
    * the engine already reports null, and an override must not turn that absence
    * into a guess.
    */
+  /**
+   * What an amount input should DISPLAY.
+   *
+   * A live draft wins (so a cleared field stays cleared while typing), then a
+   * zero renders BLANK rather than "0" — a row the engine allocated nothing to
+   * should invite a number, not make the user delete one first.
+   */
+  const inputValue = (key: string, amount: number): string =>
+    drafts[key] ?? (amount === 0 ? '' : String(amount));
+
+  /** One handler for both sleeves: record the keystrokes AND the number. */
+  const onAmountChange = (
+    key: string,
+    raw: string,
+    setter: React.Dispatch<React.SetStateAction<Record<string, number>>>,
+  ) => {
+    setDrafts((prev) => ({ ...prev, [key]: raw }));
+    setter((prev) => ({ ...prev, [key]: raw === '' ? 0 : Math.max(0, Number(raw)) }));
+  };
+
+  /** Drop the draft on blur so the canonical, re-split figure shows again. */
+  const onAmountBlur = (key: string) =>
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+
   const applyUsPins = (rows: AllocationRow[], sleeveInr: number): (AllocationRow & { pinned: boolean })[] => {
     if (rows.length === 0) return [];
     const split = redistribute({
-      rows: rows.map((r) => ({ key: r.symbol, suggestedInr: r.amountInr })),
+      // Identity is the LEDGER KEY, never the display name — two US rows can
+      // share a name (rule 40), and pinning by name edited both at once.
+      rows: rows.map((r) => ({ key: r.key, suggestedInr: r.amountInr })),
       totalInr: sleeveInr,
       pinned: usPins,
     });
     const byKey = new Map(split.rows.map((r) => [r.key, r]));
     return rows.map((r) => {
-      const cell = byKey.get(r.symbol);
+      const cell = byKey.get(r.key);
       const amountInr = cell?.amountInr ?? r.amountInr;
       return {
         ...r,
@@ -624,6 +717,25 @@ export default function InvestmentsPage() {
     );
   }
 
+  /**
+   * What Save will actually write: only rows the user typed a value into.
+   *
+   * Derived here as well as inside `saveMonth` so the BUTTON can state it. A
+   * page full of suggested amounts beside a button labelled "Save this month"
+   * strongly implies all of them are about to be recorded; naming the count and
+   * the total is what makes the difference visible before it is pressed.
+   */
+  const pendingSave = (() => {
+    const india = indiaPlanRows
+      .map((r) => indiaByKey.get(r.isin))
+      .filter((c) => c?.pinned && c.amountInr > 0);
+    const us = [...etfRows, ...stockRows].filter((r) => r.pinned && r.amountInr > 0);
+    const count = india.length + us.length;
+    const totalInr =
+      india.reduce((s2, c) => s2 + (c?.amountInr ?? 0), 0) + us.reduce((s2, r) => s2 + r.amountInr, 0);
+    return { count, totalInr };
+  })();
+
   const saveMonth = async (allowExisting = false) => {
     const rows = [
       ...indiaPlanRows.map((r) => {
@@ -637,26 +749,43 @@ export default function InvestmentsPage() {
         };
       }),
       ...etfRows.map((r) => ({
-        key: r.key ?? r.symbol,
+        key: r.key,
         schemeName: r.symbol,
         sleeve: 'us_etf' as const,
         amountInr: r.amountInr,
         source: (r.pinned ? 'user_set' : 'suggested') as 'user_set' | 'suggested',
       })),
       ...stockRows.map((r) => ({
-        key: r.key ?? r.symbol,
+        key: r.key,
         schemeName: r.symbol,
         sleeve: 'us_stock' as const,
         amountInr: r.amountInr,
         source: (r.pinned ? 'user_set' : 'suggested') as 'user_set' | 'suggested',
       })),
-      // A zero row carries no instruction and would only pad the record.
-    ].filter((r) => r.amountInr > 0);
+      // 🔴 ONLY WHAT THE USER ACTUALLY SET IS SAVED (user, 2026-09-05).
+      //
+      // Everything else on this page is a SUGGESTION the engine recomputes on
+      // every load; recording it would turn a proposal the user never agreed to
+      // into a contribution they are shown as having made — and it would then
+      // feed the month's actual-vs-required deviation and the FIRE horizon.
+      // A row is kept only when its source is `user_set`, which is exactly the
+      // rows carrying an amount typed into this page.
+      //
+      // A zero row carries no instruction either, so both filters apply.
+    ].filter((r) => r.source === 'user_set' && r.amountInr > 0);
 
     if (rows.length === 0) {
-      toast.error('Nothing to save — no amounts have been allocated yet.');
+      // Says what to DO, not just what is missing — with nothing pinned the
+      // page looks full of amounts, so "nothing to save" alone reads as a bug.
+      toast.error('Nothing to save — type an amount against the funds you actually invested in.');
       return;
     }
+
+    // The month's actual investment is the sum of what was SAVED, never the
+    // pool at the top of the page. Posting the pool would record money against
+    // funds that were never written, and the deviation that drives the FIRE
+    // horizon would count contributions the ledger has no rows for.
+    const savedTotalInr = rows.reduce((sum, r) => sum + r.amountInr, 0);
 
     setSaving(true);
     try {
@@ -665,7 +794,7 @@ export default function InvestmentsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           month: monthKey(new Date()),
-          monthlyAmountInr: Number(monthly) || 0,
+          monthlyAmountInr: savedTotalInr,
           rows,
           allowExisting,
         }),
@@ -704,6 +833,14 @@ export default function InvestmentsPage() {
       setSavedMonths((prev) => (prev && prev.includes(body.saved.month) ? prev : [...(prev ?? []), body.saved.month]));
       setReconcile(body.reconcile);
       setReconcileError(null);
+      // 🔴 Reflect the SERVER's merged record, not what was submitted. A save is
+      // a merge (a fund absent from this submission is KEPT), so echoing the
+      // posted rows would drop funds that are still committed for the month.
+      if (Array.isArray(body.saved?.rows)) {
+        const saved: Record<string, number> = {};
+        for (const r of body.saved.rows as { key: string; amountInr: number }[]) saved[r.key] = r.amountInr;
+        setSavedRows(saved);
+      }
     } catch {
       toast.error('Could not save this month.');
     } finally {
@@ -817,15 +954,27 @@ export default function InvestmentsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Micro>Amount to invest this month</Micro>
               {data && !data.error && (
-                <div className="flex items-center gap-1.5 font-body text-[11px] text-white/40">
-                  <span className="relative flex h-1.5 w-1.5">
-                    <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 animate-pulse-glow" />
-                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  </span>
-                  Live
-                  {asOfTime(data.asOf) && <span className="text-white/25">· updated {asOfTime(data.asOf)}</span>}
-                  <span className="text-white/25">· refreshes every 5 min</span>
-                </div>
+                /* 🔴 A PAUSED REFRESH MUST BE VISIBLE. Silently suspending it
+                   would leave the reader believing figures were live when they
+                   had deliberately stopped updating — the same class of problem
+                   as reporting a verdict before the data is in. */
+                hasUnsavedEdits ? (
+                  <div className="flex items-center gap-1.5 font-body text-[11px] text-amber-300/80">
+                    <span className="inline-flex h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    Paused while you edit
+                    <span className="text-amber-300/50">· your amounts are safe until you save</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 font-body text-[11px] text-white/40">
+                    <span className="relative flex h-1.5 w-1.5">
+                      <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 animate-pulse-glow" />
+                      <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    </span>
+                    Live
+                    {asOfTime(data.asOf) && <span className="text-white/25">· updated {asOfTime(data.asOf)}</span>}
+                    <span className="text-white/25">· refreshes every 5 min</span>
+                  </div>
+                )
               )}
             </div>
             <div className="flex flex-wrap items-center gap-3 mt-3">
@@ -1095,6 +1244,15 @@ export default function InvestmentsPage() {
                                     <div className="text-white/40 text-xs mt-0.5">({r.altName})</div>
                                   )}
                                   <div className="text-white/30 text-xs mt-0.5">{r.segmentLabel}</div>
+                                  {savedRows[r.isin] !== undefined && (
+                                    /* What has actually been committed to THIS
+                                       fund this month. The page could say the
+                                       month was saved but not where the money
+                                       went — which was the question. */
+                                    <div className="font-body text-[10px] text-emerald-300/75 mt-1">
+                                      {inr(savedRows[r.isin])} already invested
+                                    </div>
+                                  )}
                                   <div className="lg:hidden text-xs mt-1 tabular-nums text-white/45">
                                     {data.indiaPlan!.sleeveInr > 0
                                       ? ((amount / data.indiaPlan!.sleeveInr) * 100).toFixed(1)
@@ -1115,15 +1273,11 @@ export default function InvestmentsPage() {
                                       type="number"
                                       min={0}
                                       max={data.indiaPlan!.sleeveInr}
-                                      value={amount}
+                                      value={inputValue(r.isin, amount)}
+                                      placeholder="0"
                                       aria-label={`Amount for ${r.schemeName}`}
-                                      onChange={(e) => {
-                                        const v = e.target.value;
-                                        setPins((prev) => ({
-                                          ...prev,
-                                          [r.isin]: v === '' ? 0 : Math.max(0, Number(v)),
-                                        }));
-                                      }}
+                                      onChange={(e) => onAmountChange(r.isin, e.target.value, setPins)}
+                                      onBlur={() => onAmountBlur(r.isin)}
                                       className={`w-[4.5rem] sm:w-24 bg-transparent px-1.5 py-1.5 text-right tabular-nums outline-none ${
                                         pinned ? 'text-gold-400 font-semibold' : 'text-white'
                                       }`}
@@ -1428,10 +1582,19 @@ export default function InvestmentsPage() {
                           </thead>
                           <tbody>
                             {rows.map((r) => (
-                              <tr key={r.symbol} className="border-b border-white/[0.06] last:border-0">
+                              <tr key={r.key} className="border-b border-white/[0.06] last:border-0">
                                 <td className="py-3.5">
                                   <div className="font-display font-semibold tracking-wide">{r.symbol}</div>
                                   {r.name && <div className="text-white/35 text-xs mt-0.5">{r.name}</div>}
+                                  {savedRows[r.key] !== undefined && (
+                                    /* What has actually been committed to THIS
+                                       fund this month. The page could say the
+                                       month was saved but not where the money
+                                       went — which was the question. */
+                                    <div className="font-body text-[10px] text-emerald-300/75 mt-1">
+                                      {inr(savedRows[r.key])} already invested
+                                    </div>
+                                  )}
                                   <div className="lg:hidden text-xs mt-1 tabular-nums text-white/45">
                                     {sleeveInr > 0 ? ((r.amountInr / sleeveInr) * 100).toFixed(1) : '0.0'}% of sleeve
                                     {' · '}
@@ -1448,15 +1611,11 @@ export default function InvestmentsPage() {
                                     <input
                                       type="number"
                                       min={0}
-                                      value={r.amountInr}
+                                      value={inputValue(r.key, r.amountInr)}
+                                      placeholder="0"
                                       aria-label={`Amount for ${r.symbol}`}
-                                      onChange={(e) => {
-                                        const v = e.target.value;
-                                        setUsPins((prev) => ({
-                                          ...prev,
-                                          [r.symbol]: v === '' ? 0 : Math.max(0, Number(v)),
-                                        }));
-                                      }}
+                                      onChange={(e) => onAmountChange(r.key, e.target.value, setUsPins)}
+                                      onBlur={() => onAmountBlur(r.key)}
                                       className={`w-[4.5rem] sm:w-24 bg-transparent px-1.5 py-1.5 text-right tabular-nums outline-none ${
                                         r.pinned ? 'text-gold-400 font-semibold' : 'text-white'
                                       }`}
@@ -1467,7 +1626,7 @@ export default function InvestmentsPage() {
                                       onClick={() =>
                                         setUsPins((prev) => {
                                           const next = { ...prev };
-                                          delete next[r.symbol];
+                                          delete next[r.key];
                                           return next;
                                         })
                                       }
@@ -1498,7 +1657,7 @@ export default function InvestmentsPage() {
                         onClick={() =>
                           setUsPins((prev) => {
                             const next = { ...prev };
-                            for (const r of rows) delete next[r.symbol];
+                            for (const r of rows) delete next[r.key];
                             return next;
                           })
                         }
@@ -1539,9 +1698,22 @@ export default function InvestmentsPage() {
               {monthKey(new Date())} already saved — saving again replaces it
             </span>
           )}
+          {/* States the scope BEFORE the press. Suggested amounts are not
+              saved, and a page full of them next to "Save this month" implies
+              otherwise unless it is said out loud. */}
+          <span className="font-body text-[10px] bg-navy-900/90 rounded px-2 py-1 backdrop-blur text-white/45">
+            {pendingSave.count === 0 ? (
+              <span className="text-amber-300/80">Type an amount to save a fund</span>
+            ) : (
+              <>
+                Saves {pendingSave.count} fund{pendingSave.count === 1 ? '' : 's'} you set ·{' '}
+                {inr(pendingSave.totalInr)}
+              </>
+            )}
+          </span>
           <button
             onClick={() => saveMonth()}
-            disabled={saving}
+            disabled={saving || pendingSave.count === 0}
             className="rounded-full bg-gold-400 text-navy-900 font-body font-semibold text-sm px-5 py-3 shadow-lg hover:bg-gold-500 disabled:opacity-50 transition-colors"
           >
             {saving ? 'Saving…' : 'Save this month'}

@@ -10,9 +10,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb, withFirestoreRetry } from '@/lib/firebaseAdmin';
 import { isInvestmentsAccessRequest } from '@/lib/authGuard';
-import { Holding, IncomingHolding, TaxLot, coverageReport, currentValue, holdingKey, isValidHoldingKey, isValidIsin, mergeLedger, portfolioValue } from '@/lib/investments/holdings';
+import { Holding, IncomingHolding, TaxLot, coverageReport, currentValue, holdingKey, isValidHoldingKey, isValidIsin, mergeLedger, portfolioValue, splitValueChange } from '@/lib/investments/holdings';
 import { fetchNavSnapshot, navMap } from '@/lib/investments/navFeed';
-import { loadFixedIncomeEntries } from '@/lib/investments/investmentStore';
+import {
+  loadFixedIncomeEntries,
+  loadPreviousValueSnapshot,
+  recordValueSnapshot,
+} from '@/lib/investments/investmentStore';
 import { summarise as summariseFixedIncome } from '@/lib/investments/fixedIncome';
 import { invalidateHoldingsLedger } from '@/lib/investments/investmentStore';
 
@@ -116,14 +120,58 @@ export async function GET(request: NextRequest) {
     fixedIncomeError = 'Could not read the fixed-income sleeve, so it is not included in the total.';
   }
 
+  // ── Change since the last recorded mark ────────────────────────────────
+  // Nothing in AMFI's bulk file or INDmoney's payload carries yesterday's
+  // price, so the app keeps its own daily mark. The baseline is the most
+  // recent one BEFORE today — not "yesterday", because a day the app was not
+  // opened has no mark and inventing one would be a guessed price. Its real
+  // date is returned so the page can say what it is comparing against.
+  const today = new Date().toISOString().slice(0, 10);
+  const todaysValues: Record<string, number> = {};
+  const todaysUnits: Record<string, number> = {};
+  for (const { h, value } of priced) {
+    todaysValues[h.key] = value;
+    todaysUnits[h.key] = h.units?.value ?? 0;
+  }
+
+  const previous = await loadPreviousValueSnapshot(today);
+  void recordValueSnapshot(today, todaysValues, todaysUnits, valued.total);
+
   return NextResponse.json({
+    changeSince: previous?.date ?? null,
     holdings: ledger.map((h) => {
       // Date span of the acquisition history, computed here so the page never
       // has to reduce over every lot on every render.
       const dates = h.lots.map((l) => l.acquiredOn).sort();
+      const value = currentValue(h, navs);
+      // Null unless BOTH ends are real: no baseline, a holding absent from it
+      // (bought since), or an unpriced holding all mean "not comparable" — and
+      // that must render as no change, never as a change of zero.
+      const before = previous?.values?.[h.key];
+      const unitsBefore = previous?.units?.[h.key];
+      const comparable = value !== null && typeof before === 'number' && before > 0;
+
+      // 🔴 SPLIT PERFORMANCE FROM CONTRIBUTIONS. A bare value delta reports a
+      // sync's new money as a gain — see splitValueChange(). Marks written
+      // before `units` existed cannot be split, so they report nothing rather
+      // than guessing: a missing unit count read as 0 would call an entire
+      // holding newly bought.
+      const splittable = comparable && typeof unitsBefore === 'number';
+      const change = splittable
+        ? splitValueChange({
+            valueBefore: before as number,
+            unitsBefore: unitsBefore as number,
+            valueNow: value as number,
+            unitsNow: h.units?.value ?? 0,
+          })
+        : null;
+
       return {
         ...h,
-        currentValueInr: currentValue(h, navs),
+        currentValueInr: value,
+        priceChangeInr: change?.priceChangeInr ?? null,
+        priceChangePct: change?.priceChangePct ?? null,
+        newMoneyInr: change?.newMoneyInr ?? null,
         lotRange: dates.length ? `${dates[0]} → ${dates[dates.length - 1]}` : null,
       };
     }),

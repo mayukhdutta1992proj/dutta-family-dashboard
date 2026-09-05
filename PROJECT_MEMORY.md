@@ -4221,3 +4221,477 @@ untested, and the invalidate-after-commit window (bounded by the 30s TTL) is
 accepted rather than eliminated.
 
 **24 unit tests, all passing.**
+
+## 71. The FIRE horizon became one-directional (2026-09-03)
+
+**User instruction:** *"If total amount required per month is less than the
+actual investment per month then the fire horizon should not decrease and
+remain constant. The total monthly amount required should get reduced. However
+if the amount required per month is more than the actual investment per month
+then the fire horizon should increase as its hapening today and no change."*
+
+The monthly deviation model was **symmetric** — a cumulative shortfall pushed
+the retirement date out, a surplus pulled it in by the mirror amount. Now:
+
+| Position | Horizon | Required ₹/month |
+|---|---|---|
+| Behind plan | moves OUT, whole months only — unchanged | unchanged |
+| Ahead of plan | **held at baseline** | **reduced** |
+
+Retiring earlier is not the reward the user wants for investing extra; a lighter
+monthly commitment is. Pulling the date in would also re-anchor every downstream
+figure to a target date they never chose.
+
+`applyDeviation()` in `goals.ts` is the **single owner** of the asymmetry;
+`computeEffectiveFireYears()` is a thin wrapper over it, and the server route and
+the page's live projection both call it, so a projected date cannot disagree with
+a saved one. `deviationToTimeShiftYears()` stays **symmetric** on purpose — the
+drift readout needs the signed value to say "you are ahead"; the floor belongs
+one level up.
+
+### 71.1 The reduction spreads over the REMAINING months, not the horizon
+
+The user's own worked example is the specification: *"if 1000 to reach in 10
+month is required coinciding 100 per month, now so then I pay 500 so my
+remaining per month is 500/9. however my total no of years = 10 remains same."*
+
+₹500 over **nine** months, not ₹600 over ten. `applyDeviation` therefore takes
+`elapsedMonths` (one per recorded month) and solves over
+`effectiveFireYears − elapsedMonths/12`. Dividing by the full horizon understates
+the drop because a month has been used up. A test asserts the ₹55.6 answer AND
+that the ₹60 answer is wrong; another asserts that paying exactly the requirement
+leaves it unmoved as months are served (an annuity payment does not drift).
+
+Magnitude is worth stating, because it surprised the user: a one-off ₹4.5L
+surplus lowers the requirement by only ~₹4,766/month — ₹4.5L compounded 14.9
+years is ~₹21.4L, spread back over 179 instalments. One lump is small against a
+15-year annuity; the effect compounds only if repeated.
+
+### 71.2 ONE required figure, previewed live and marked provisional
+
+First implementation shipped the reduction as a separate "Required after surplus"
+tile beside an unchanged anchor. The user rejected that twice — *"Ideally all
+goals combined amount should decrease"* — so the reduced figure is now **the**
+requirement, rendered in all three places it appears: the month tracker, the FIRE
+row, and "Required, all goals combined".
+
+It also **previews live** as the amount changes, before saving (*"yes, preview it
+live but mark it provisional until saved"*), shown amber with *"Provisional —
+₹2,48,329 until you save this month"*, turning green with a `−₹X · was ₹Y`
+caption once recorded. A figure that quietly drops on money the user might never
+invest is a claim the app cannot stand behind (rules 30, 42) — hence the mark.
+
+🔴 `requiredMonthlyAmount` (server, recorded) and `displayedRequired` (render-only
+preview) are **different values and must not be swapped**. `liveGap` measures
+against the former; feeding the reduced number back in would make the gap depend
+on itself. Gap therefore ties to the "was" figure, which is why that figure stays
+visible in the caption.
+
+### 71.3 `loadRequiredMonthly()` — the one owner, and the desync it closed
+
+Three call sites needed this figure. During testing the tracker showed
+**₹2,84,946** beside the goals table's **₹2,48,194** — the §66 failure again. The
+₹36,752 gap was exactly the SIP the unread ₹34.9L market portfolio would have
+covered: the two routes each called `loadAccumulatedBalances()` independently and
+one lost its AMFI NAV fetch, then computed the requirement as though the
+portfolio were **zero**. A failed read produced a plausible, confidently wrong,
+*higher* number with nothing marking it as broken.
+
+Three fixes, all needed:
+- `loadRequiredMonthly()` is the single owner (rule 58) — the routes and
+  `upsertMonthlyContribution()` all read it; none re-derives.
+- `loadAccumulatedBalances()` is **memoised** on the holdings TTL so one page
+  load shares one read, and is invalidated with the ledger it derives from. A
+  FAILED read is never cached — that would pin the wrong number for 30s.
+- Both legs **retry up to 3×** with backoff. Reads only, so retrying is safe.
+  Verified 8/8 concurrent loads agreeing, all live.
+- `balancesAreLive: false` still surfaces on the page ("Your portfolio could not
+  be read just now, so this is higher than it should be") — retries reduce the
+  case, they do not license silence about it.
+
+### 71.4 Double-counting guard
+
+`applyDeviation` takes an explicit `cumulativeSurplus`, because only surplus
+**not yet in the ledger** may be credited. A reconciled month's money sits in
+`investment_holdings` and has already lowered the baseline through the accumulated
+balances; crediting it again would shrink the requirement at ~twice the true rate.
+`loadRequiredMonthly` sums positive deviations from **unreconciled** months only,
+and if reconciliation state cannot be read it credits **nothing** — erring toward
+a higher requirement, since a figure that flatters the user is the dangerous one
+(§66).
+
+### 71.5 Dead UI branches removed
+
+The horizon can no longer fall below baseline, so the "earlier than target"
+colour and the "−N months" label were unreachable and were removed rather than
+left looking live. The drift tile no longer renders a negative day count at all —
+*"why is this shown Accumulated drift − 1 month 25 days"* — ahead and behind are
+now genuinely different readouts, not one number with a sign: ahead shows
+**"Invested above plan ₹X"** with the reduction it buys.
+
+**29 unit tests, all passing.** `npm run lint` clean (5 pre-existing warnings,
+none in touched files).
+
+## 72. Every US holding was in the ledger TWICE (2026-09-03)
+
+Noticed only as a React console warning — *"Encountered two children with the
+same key: Vanguard S&P 500 ETF"* — which turned out to be the visible tip of a
+data fault and two code faults.
+
+### What was wrong
+
+`investment_holdings` held all six US positions under **two key schemes**:
+`US:118951` (INDmoney's `investment_code`, the documented scheme — rules 33/45)
+and `US:VOO` (ticker). Firestore ids were unique, so the ledger's own duplicate
+check passed and nothing complained. Consequences:
+
+- **Portfolio double-counted the US sleeve** — ₹34,79,290 against a true
+  ₹34,55,017. That inflated accumulated savings and therefore *understated* the
+  required monthly contribution (§71 reads balances).
+- The contribution plan split US money across **12 rows instead of 6**.
+- Two rows shared a display name, producing the duplicate React key.
+
+### Fault 1 — `US:` accepted any suffix
+
+`isValidHoldingKey()` tested only `startsWith('US:')` plus a length floor, so a
+ticker passed. `import-indmoney` is the ONLY place that builds a `US:` key and
+it always writes the numeric form, so the ticker rows arrived through the generic
+holdings POST. The key shape is now enforced (`/^US:\d+$/`), which shuts the door
+without excluding anything legitimate.
+
+### Fault 2 — the US sleeve's IDENTITY was the display name
+
+Worse than the React key, and the reason this is not just cosmetic.
+`allocateSleeve()` keyed its targets, gaps and weights on `symbol`, and resolved
+rows with `holdings.find(x => x.symbol === a.symbol)`. INDmoney's US rows carry
+**no ticker** (rule 31), so `symbol` is a name — and names are not unique
+(rule 40). Both rows of a name-pair therefore resolved to the FIRST match, so one
+row of every pair **carried another holding's ledger key**: a contribution saved
+from it would have been recorded against the wrong position. The pin/override map
+was keyed by name too, so editing one row's amount pinned both.
+
+Identity is now the ledger key throughout, and `key` changed from optional to
+**required** on `UsHolding` and `AllocationRow` so it cannot silently regress.
+
+### The cleanup
+
+Pairs were matched **ticker → company, by hand** — never by unit count, which is
+a measurement and not an identifier (rule 26). Unit equality was used only as a
+*check* on a pairing already made, refusing any row that did not prove out; all
+six agreed to within 2.3e-6 (the ticker rows were the same numbers truncated to
+7dp, so there was nothing to "refresh" — the numeric rows were strictly more
+precise). All twelve rows were backed up before deletion.
+
+🔴 **The first delete reported success and changed nothing.** The script printed
+"DELETED 6" after an awaited `batch.commit()`, yet a later read still returned
+12 rows. Rewritten to delete individually and then **re-read and assert** — a
+commit that resolves is not evidence the rows are gone. Any destructive
+maintenance script must verify by re-reading, not by trusting its own log line.
+
+**31 unit tests**, including regressions for both faults.
+
+## 73. FIRE reads the synced ledger only; refresh no longer eats edits (2026-09-04)
+
+**User:** *"based on what is synced from INDMONEY, that should be the real and
+absolute market holding value everyday and that should be used to show my FIRE.
+However the amount that I entered, in horizon should remain in the internal
+buffer only and not used for Fire calculations. Also I noticed that the horizon
+page is getting refreshed too quickly while I enter the values."*
+
+### FIRE is a function of the ledger, full stop
+
+`loadRequiredMonthly()` now passes `cumulativeSurplus: 0` to `applyDeviation()`
+— explicitly, not by omission, because the parameter's default DOES credit. The
+requirement is therefore derived from `investment_holdings` +
+`fixed_income_entries` + the goals config and nothing else.
+
+Being ahead of plan still lowers it (§71 / rule 60), but through the **sync**
+rather than the keystroke: the money lands in the ledger, the ledger raises the
+balances, the residual falls. The provisional live preview added the previous
+day was removed as part of this — it was a claim built on an intention.
+
+**This deleted a failure mode instead of guarding it.** §72's handover problem
+was that a surplus lowered the requirement twice — once as a recorded deviation,
+again once synced — and the guard keyed on reconciliation *status*, leaving a
+wrong window between syncing and reconciling (measured at ₹1,070/month too low
+on a ₹1,01,410 surplus). With no credit at all there is no window, and the
+`investment_contributions` read that implemented the guard is gone too.
+
+Still driven by the typed amount, all of which are fine: the **Gap**, the saved
+plan and monthly record, and the **horizon drift** — a readout of behaviour that
+never touches the requirement.
+
+### The refresh was destroying work in progress
+
+`load()` clears every override on purpose (they are proportioned against the
+engine's suggested figures, so a refreshed plan invalidates them — §59). But the
+5-minute timer called it regardless of what the user was doing, so amounts typed
+and not yet saved disappeared mid-entry.
+
+`hasUnsavedEditsRef` short-circuits the tick while any pin or added fund is
+outstanding. It is a **ref, not state**: listing the value as an effect
+dependency would tear down and recreate the timer on every keystroke — the same
+trap the `user?.email` dependency on that effect already documents.
+
+The "Live" badge switches to an amber **"Paused while you edit · your amounts
+are safe until you save"**. A silently suspended refresh would leave the reader
+believing figures were live when they had deliberately stopped updating.
+
+**31 unit tests passing**; lint clean. Not yet verified in the browser — the dev
+session expired on restart, so the live check still needs a logged-in pass.
+
+## 74. The FIRE clock now runs (2026-09-04)
+
+`yearsToRetirement` was a hardcoded `15` that nothing decremented, while the
+target was re-inflated fifteen years from *today* — a rolling window that never
+arrived. Syncing money in therefore produced phantom relief: a rupee already
+counted as a future SIP instalment was re-counted as a lump with a fresh fifteen
+years to compound.
+
+| Month, paying exactly the requirement | Before | After |
+|---|---|---|
+| 0 | ₹2,48,590 | ₹2,48,590 |
+| 6 | ₹2,31,068 | ₹2,50,784 |
+| 12 | **₹2,13,733** | **₹2,53,003** |
+
+🔴 **TWO HORIZONS, AND SWAPPING THEM IS THE BUG.** The TARGET is a nominal sum
+at a fixed date (₹14.39Cr, Aug 2041), inflated over the plan's FULL length —
+using the remaining horizon there would quietly lower the goal every month. The
+PROJECTIONS are the opposite: money held today has only the REMAINING runway to
+compound, and the SIP only the remaining months to run.
+
+`GoalsConfig.fire.startedOn` anchors the plan; `elapsedPlanYears()` derives the
+runway from the calendar (reusing `yearsBetween()` rather than a second date
+routine), and `retirementDateIso()` names the fixed date. Elapsed time comes
+from the **calendar, not the record count** — the clock runs whether or not the
+user presses Save; the earlier `records.length` proxy would have frozen it for
+anyone who stopped recording. The page shows "X yrs Y mo left · Target Aug 2041"
+instead of a flat "15 years" forever.
+
+## 75. Per-fund visibility, and two UI faults (2026-09-04)
+
+**User:** *"I am not able to know which Fund I have invested in the month and how
+much the funds are growing or decreasing."*
+
+- **Horizon page** reads this month's record back and shows *"₹X already
+  invested"* per fund. After a save it uses the SERVER's merged rows, not the
+  posted ones — a save is a merge and a fund absent from the submission is kept
+  (§61), so echoing the submission would drop funds still committed.
+- **Holdings page** shows a green/red change per row against a daily mark the
+  app stores itself (`investment_value_snapshots`). AMFI's bulk file and
+  INDmoney's payload both carry today's price and no history, so nothing else
+  records yesterday. Written with `create()` — the first read of the day wins,
+  no read-then-write race. Baseline is the most recent mark **strictly before
+  today**, and its date is captioned; a row with no baseline, bought since, or
+  unpriced shows NOTHING rather than a change of zero.
+- **Blank inputs.** A numeric `<input>` cannot hold an empty value, so clearing
+  a field wrote `0` to the pin and `0` rendered back. `drafts[key]` holds the raw
+  keystrokes, dropped on blur; a zero renders blank with a `0` placeholder.
+- **Mobile tables.** `min-w-[600px]` made the Holdings page scroll sideways with
+  Value off-screen. Now collapses like the Horizon page — secondary columns
+  hidden and restated inside the first cell. Verified at 375px:
+  `scrollWidth === innerWidth === 375`, no horizontal overflow.
+
+**32 unit tests passing**, lint clean. Verified live: no mobile overflow on both
+pages, a cleared field stays blank, and today's mark is stored (44 holdings,
+₹34,85,441) so comparisons begin tomorrow.
+
+## 76. Save records only what the user set (2026-09-05)
+
+**User:** *"on the investment horizon page, only value that I set, should be
+saved when I click on save. Other values should not be saved."*
+
+`saveMonth()` previously posted every row with a positive amount — which meant
+the engine's own suggestions were recorded as contributions. Now filtered to
+`source === 'user_set' && amountInr > 0`.
+
+Why it matters beyond tidiness: a saved row is evidence of intent, and the
+month's total feeds `upsertMonthlyContribution()` → the deviation → the FIRE
+horizon (§71). Recording a suggestion the user never agreed to would push their
+retirement date around on the strength of a number the app invented.
+
+🔴 **`monthlyAmountInr` is the sum of the SAVED rows**, not the pool at the top
+of the page. Posting the pool would record money against funds that were never
+written, and the deviation would count contributions the ledger has no rows for.
+
+Reporting, which was half the fix:
+- Save is **disabled** with nothing set, and the error names the action —
+  "type an amount against the funds you actually invested in". A page full of
+  suggested amounts makes a bare "nothing to save" read as a bug.
+- The floating button states its scope BEFORE the press: *"Saves 2 funds you
+  set · ₹8,000"*. Same duty as §58 — a correct computation with an absent
+  explanation is indistinguishable from a broken one.
+
+**Verified live** by intercepting the POST rather than writing test data: 2 rows,
+both `user_set`, `monthlyAmountInr: 8000`, nothing persisted.
+
+## 77. "press Update to record ₹70,000 instead" — a stale message, and the desync behind it (2026-09-05)
+
+The user asked what this line meant:
+
+> *change it there · recorded as ₹80,000; press Update to record ₹70,000 instead*
+
+**Wrong twice over.**
+
+1. **It named an action that did not exist.** The "Record this month" button was
+   removed as a duplicate of Save (§67), so there was no Update to press. A
+   message that survived the removal of the thing it referred to.
+2. **The comparison had stopped meaning anything.** It fired whenever the
+   recorded amount differed from the pool — but since rule 67 those are
+   deliberately different quantities: the recorded figure is the sum of the
+   funds the user actually SET, the pool is the capacity typed at the top of the
+   Horizon page. It therefore fired almost always, reporting a mismatch that was
+   not one.
+
+### The real fault underneath
+
+The Goals page still treated the POOL as this month's contribution. So it showed
+`Gap = pool − required` while the drift printed beside it was computed from the
+RECORDED deviation — two figures describing the same thing from different
+inputs, the §66 pattern again.
+
+Fixed by making the recorded figure the single basis:
+- **"Investing this month"** became **"Invested this month"** and reads
+  `record.actualAmount`, with "Nothing saved yet this month" when there is none.
+- `liveGap` measures against that, so the Gap and the "Short by …" banner
+  beneath it now tie exactly (₹80,000 − ₹2,49,015 = −₹1,69,015, both places).
+- The pool is still shown, as *"monthly capacity ₹70,000"* — context, not a
+  rival contribution figure.
+- The client-side horizon **projection was deleted**. It previewed what saving
+  the pool would do; the pool is no longer what gets saved, so the preview would
+  have forecast a contribution that will not happen. The horizon now moves when
+  a month is actually saved.
+
+Also fixed: `formatHorizon` rounds to whole months, so a plan seven days old
+rendered "0 years served". Suppressed below one month.
+
+**Lesson worth keeping:** when a control is removed, grep for prose that tells
+the user to press it. Both faults here were copy that outlived its mechanism.
+
+## 78. The month's total must come from the merge, not the submission (2026-09-05)
+
+**User:** *"Invested this month is showing 20000 whereas the total investment is
+100000 (80000+20000)."*
+
+Same-day regression from §76. `saveMonth()` began posting
+`monthlyAmountInr = sum(submitted rows)` — correct for a first save, wrong for
+every one after it, because **a save is a MERGE**: a fund absent from the
+submission is kept (§61). Saving ₹80,000 against one fund and then ₹20,000
+against another left the month reading ₹20,000.
+
+The rows were right the entire time. Only the header was wrong — and the header
+is what `upsertMonthlyContribution()` records, so the deviation and the FIRE
+drift were wrong with it while the per-fund detail looked perfect. A discrepancy
+between a total and its own parts, in the one direction the user would notice.
+
+**The rule this yields: only the side that performs a merge may total it.** The
+client cannot know the merged set, so it must not be asked to sum it. The route
+now computes `totalOf(finalRows)` inside the transaction and uses that single
+figure for both the contribution record and the monthly record; the posted
+`monthlyAmountInr` is still validated for shape (so an older client is not
+rejected) but is no longer authoritative.
+
+Stored data was repaired in place — header re-derived from the rows, and the
+monthly record's `actualAmount` and `deviation` with it, since a corrected
+record beside a stale deviation would have left the FIRE drift wrong. Verified
+by re-reading (§72): ₹20,000 → ₹1,00,000, and the page now shows ₹1,00,000 with
+the Gap tying exactly (−₹1,49,015).
+
+## 79. The save merge extracted and tested (2026-09-05)
+
+§78's bug — the month's total taken from the submission rather than the merged
+set — was reachable only through a Firestore transaction, so the unit suite
+could not see it. The merge is now `mergeContributionRows()` in
+`contributions.ts`: **pure**, no I/O, with the ledger baseline supplied as a
+`baselineFor(key)` callback so the route keeps the Firestore read and the
+function keeps the arithmetic.
+
+The route's `runTransaction` body shrank to the transaction concerns it should
+have had all along — read, 409 guard, delegate, write. Every merge rule it used
+to hold inline is now asserted:
+
+| Test | Rule it pins |
+|---|---|
+| total from the merged set | ₹80,000 then ₹20,000 = **₹1,00,000**, and the total always equals its own rows (§78) |
+| absence is not disposal | a fund missing from a submission survives with its figure (§61) |
+| baselines captured once | a re-save keeps the ORIGINAL cost basis, so a month cannot reconcile against itself (§63) |
+| reconciled amounts carry forward | spreading the incoming row would erase what reconciliation proved (§65) |
+| stale deltas cleared | an untouched row loses `previousAmountInr`, or the last save's arrow reads as a fresh change (§64) |
+| a no-op reports no change | so the caller does not bump the revision or reset reconciliation state |
+
+**36 unit tests passing** (was 32). Verified the route still runs by exercising
+the 409 path, which writes nothing: it returned `already_saved`, `rowCount: 2`,
+`totalInr: 100000`.
+
+**The general lesson:** when a rule is worth a 🔴 comment, it is worth a test —
+and if it cannot be tested because it is welded to I/O, that is the argument for
+extracting it, not a reason to leave it. Every rule in that list had already
+cost something once.
+
+## 80. Reconciling twice could swallow a real contribution (2026-09-05)
+
+Found by the user asking a plain question — *"can I reconcile as many times as I
+want in a month?"* — which turned out to have a worse answer than expected.
+
+The preview (`GET`) writes nothing and is freely repeatable. The commit (`POST`)
+was **not idempotent**: it re-based every row unconditionally, so a second run
+moved each `baselineCostBasisInr` to today's cost basis even for rows with
+nothing left to confirm.
+
+    plan 10,000, basis 100,000  ->  lands (110,000)  ->  reconcile: matched,
+                                     baseline re-based to 110,000
+    another 5,000 lands (115,000)
+    reconcile AGAIN: nothing outstanding, but baseline moves to 115,000
+    raise the plan to 15,000  ->  115,000 - 115,000 = 0  ->  "no_movement"
+
+The ₹5,000 genuinely went in and the app would have said it had not. A false
+negative on real money, produced by an action the user is invited to repeat.
+
+Fixed: a row whose `plannedInr <= 0` keeps its baseline — nothing to confirm
+means nothing to measure from anew. Only rows that actually had something
+outstanding are re-based, which is what the original 🔴 comment intended.
+
+The test asserts both halves: the top-up is seen after a repeated reconcile,
+AND that re-basing would have produced `no_movement` — so the regression is
+documented by the shape of the bug, not just its absence.
+
+**37 unit tests passing.** General rule: an operation a user may repeat must be
+idempotent in its EFFECT, not merely safe to call.
+
+## 81. Price movement split from new money (2026-09-05)
+
+**User:** *"if my amount changes in holding after sync, that is increase or
+decrease... for respective holding you are changing the colour right?"* — which
+surfaced that the colour was answering the wrong question.
+
+§75 compared total VALUE against the last daily mark. But value is
+`units × price`, so it moves for two unrelated reasons: the fund gained or lost,
+or the user bought or sold. Reporting one number meant **the first Holdings view
+after a sync showed a ₹1,100 contribution as a ₹1,100 green gain** — misleading
+in precisely the situation the number is most looked at, and not the question
+the user asked (*"how much the funds are growing or decreasing"*).
+
+`splitValueChange()` in `holdings.ts` — PURE, per §79's lesson, written before
+any wiring — decomposes it exactly:
+
+    price    = unitsBefore × (priceNow − priceBefore)
+    newMoney = (unitsNow − unitsBefore) × priceNow
+    sum      = valueNow − valueBefore          (algebraically exact)
+
+Prices are DERIVED as `value ÷ units`, which is how `currentValue()` built the
+value in the first place — storing a second copy would let the two disagree.
+`newMoney` is taken as the REMAINDER so the parts always reconstruct the total
+with no floating-point gap for the reader to notice.
+
+Only **price movement is coloured**; money added or withdrawn is reported
+beneath in a neutral tone as "+₹1,100 added", and the caption says so.
+
+`ValueSnapshot.units` is the enabling field, and it is **optional on read**: the
+2026-09-04 mark predates it, and a missing unit count read as 0 would report an
+entire holding as newly bought. Rows fall back to showing NOTHING rather than
+guessing, so the split begins from the first mark written after this change.
+
+**41 unit tests passing.** Four cover this: a contribution is not a gain; price
+movement alone (both directions); both at once with the sum invariant asserted
+over arbitrary inputs including a redemption; and the degenerate edges (nothing
+held before, nothing held now) never dividing by zero.

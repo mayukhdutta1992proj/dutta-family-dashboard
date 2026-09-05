@@ -17,6 +17,7 @@ import {
   ContributionRow,
   ContributionSleeve,
   ContributionSource,
+  mergeContributionRows,
   reconcileState,
   totalOf,
 } from '@/lib/investments/contributions';
@@ -89,6 +90,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'month must be YYYY-MM.' }, { status: 400 });
   }
 
+  // Validated for shape, but NOT authoritative: the month's total is derived
+  // from the merged rows below, because only the server knows what the merge
+  // produced. Kept in the contract so an older client is not rejected.
   const monthlyAmountInr = Number(b.monthlyAmountInr);
   if (!Number.isFinite(monthlyAmountInr) || monthlyAmountInr < 0) {
     return NextResponse.json({ error: 'monthlyAmountInr must be a non-negative number.' }, { status: 400 });
@@ -171,61 +175,24 @@ export async function POST(request: NextRequest) {
         return; // leaves the document untouched
       }
 
-      // ── Merge, not replace ──────────────────────────────────────────────────
-      // Only funds whose amount actually CHANGED are written; everything else
-      // keeps its stored figure untouched. A fund present in the saved record but
-      // absent from this submission is KEPT, not deleted — absence here means the
-      // engine no longer suggests it, which is not evidence the user withdrew a
-      // contribution they already recorded. Same rule as the ledger's
-      // "absence is not disposal".
-      const merged = new Map<string, ContributionRow>();
-      for (const r of prev?.rows ?? []) merged.set(r.key, r);
-
-      const changed: string[] = [];
-      const addedKeys: string[] = [];
-      for (const r of rows) {
-        const before = merged.get(r.key);
-        const h = ledger.get(r.key);
-        const baseline = {
-          baselineCostBasisInr: h?.costBasis?.value ?? null,
-          baselineUnits: h?.units?.value ?? null,
-        };
-        if (!before) {
-          addedKeys.push(r.key);
-          merged.set(r.key, { ...r, ...baseline, previousAmountInr: null });
-        } else if (before.amountInr !== r.amountInr || before.source !== r.source) {
-          changed.push(r.key);
-          // Capture the superseded figure NOW — the merge is about to overwrite
-          // it, and nothing else retains it.
-          //
-          // The BASELINE is deliberately NOT refreshed on a re-save: it must stay
-          // the cost basis this month was originally planned against, or a
-          // re-save after the money landed would move the goalposts and the
-          // contribution would reconcile against itself.
-          merged.set(r.key, {
-            ...r,
-            previousAmountInr: before.amountInr,
-            baselineCostBasisInr: before.baselineCostBasisInr ?? baseline.baselineCostBasisInr,
-            baselineUnits: before.baselineUnits ?? baseline.baselineUnits,
-            // 🔴 CARRY THE CONFIRMED AMOUNT FORWARD. `...r` is the incoming row and
-            // does not have it, so spreading alone would erase what an earlier
-            // reconciliation proved — and the next reconcile would go looking for
-            // money that is already sitting in the cost basis.
-            reconciledAmountInr: before.reconciledAmountInr ?? null,
-          });
-        }
-      }
-
-      // A row this save did not touch carries no delta. Without clearing it, last
-      // save's arrow would linger and be read as a change that just happened.
-      const touched = new Set([...changed, ...addedKeys]);
-      for (const [k, v] of merged) {
-        if (!touched.has(k) && v.previousAmountInr != null) {
-          merged.set(k, { ...v, previousAmountInr: null });
-        }
-      }
-
-      const finalRows = [...merged.values()];
+      // The merge itself is PURE and lives in contributions.ts, so its rules —
+      // absence is not disposal, baselines captured once, reconciled amounts
+      // carried forward, stale deltas cleared, and the total taken from the
+      // MERGED set — are unit-tested rather than only exercised through a
+      // Firestore transaction. This route's job is the transaction, not the
+      // arithmetic.
+      const { rows: finalRows, changed, added: addedKeys, totalInr: mergedTotalInr } =
+        mergeContributionRows({
+          previous: prev?.rows ?? [],
+          incoming: rows,
+          baselineFor: (key) => {
+            const h = ledger.get(key);
+            return {
+              baselineCostBasisInr: h?.costBasis?.value ?? null,
+              baselineUnits: h?.units?.value ?? null,
+            };
+          },
+        });
 
       const record: ContributionRecord = {
         month,
@@ -234,7 +201,7 @@ export async function POST(request: NextRequest) {
         // a countdown running since the month was first recorded — otherwise the
         // warning could be deferred indefinitely just by re-saving.
         savedAt: prev?.savedAt ?? new Date().toISOString(),
-        monthlyAmountInr: Math.round(monthlyAmountInr),
+        monthlyAmountInr: mergedTotalInr,
         rows: finalRows,
         // Only a save that actually changed something is a new revision; a no-op
         // re-save must not make the record look edited.
@@ -289,7 +256,9 @@ export async function POST(request: NextRequest) {
         year: y,
         // Stored 0-indexed, matching the rest of the app's month convention.
         month: m - 1,
-        actualAmount: Math.round(monthlyAmountInr),
+        // The merged total again — the same figure the record carries, so the
+        // month tracker and the contribution ledger cannot disagree.
+        actualAmount: record.monthlyAmountInr,
         assumedReturnRate: 0.11,
       });
     } catch {
