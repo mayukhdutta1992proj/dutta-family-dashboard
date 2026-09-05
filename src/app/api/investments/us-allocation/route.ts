@@ -14,11 +14,13 @@ import { isInvestmentsAccessRequest } from '@/lib/authGuard';
 import { US_TARGET, UsHolding, planUsContribution } from '@/lib/investments/usAllocation';
 import { fetchNseSegments, fetchSp500Pe, isFailure } from '@/lib/investments/marketData';
 import { modulateUsTarget, relativeGap, scoreSegments, splitUsTarget } from '@/lib/investments/tiltEngine';
-import { IndiaHolding, planIndiaContribution } from '@/lib/investments/indiaAllocation';
+import { IndiaHolding, SEGMENT_LABEL, classifyScheme, planIndiaContribution } from '@/lib/investments/indiaAllocation';
 import { Holding, currentValue } from '@/lib/investments/holdings';
 import { fetchNavSnapshot, navMap } from '@/lib/investments/navFeed';
 import { getAdminDb, withFirestoreRetry } from '@/lib/firebaseAdmin';
 import { loadHoldingsLedger } from '@/lib/investments/investmentStore';
+import { CommittedThisMonth, ContributionRecord, committedThisMonth, monthKey } from '@/lib/investments/contributions';
+import { allocateAcrossSleeves } from '@/lib/investments/manualSplit';
 
 /** Symbols known to be ETFs, used only when the feed does not say. */
 const KNOWN_ETFS = new Set([
@@ -73,10 +75,34 @@ async function fetchUsdInr(): Promise<number | null> {
  * India needs only the monthly amount, the holdings ledger and AMFI NAVs;
  * none of that involves INDmoney. Keep it that way.
  */
+async function loadCommittedThisMonth(ledger: Holding[]) {
+  // 🔴 READ-ONLY, AND A FAILURE MUST NOT TAKE THE PLAN DOWN. This refines the
+  // split; without it the page still works, it just plans as though nothing had
+  // been invested yet. Degrading to zero is the honest fallback (rule 36) —
+  // and it is also what an untouched month genuinely looks like.
+  try {
+    const db = getAdminDb();
+    const snap = await withFirestoreRetry(() =>
+      db.collection('investment_contributions').doc(monthKey(new Date())).get(),
+    );
+    const currentCostBasis = new Map<string, number | null>(
+      ledger.map((h) => [h.key, h.costBasis?.value ?? null] as const),
+    );
+    return committedThisMonth({
+      record: snap.exists ? (snap.data() as ContributionRecord) : null,
+      currentCostBasis,
+    });
+  } catch {
+    return {
+      notYetInLedgerByKey: new Map<string, number>(),
+      committedBySleeve: { india: 0, us_etf: 0, us_stock: 0 },
+      totalCommittedInr: 0,
+      totalNotYetInLedgerInr: 0,
+    } satisfies CommittedThisMonth;
+  }
+}
+
 async function buildLedgerPlans(
-  indiaSleeveInr: number,
-  // The FULL monthly amount, not the US sleeve: `planUsContribution` applies
-  // `targets.total` itself, so pre-multiplying here would apply it twice.
   monthlyAmountInr: number,
   targets: { total: number; etf: number; stock: number },
   segmentStanding: Record<string, 'cheaper' | 'in_line' | 'richer'>,
@@ -87,8 +113,20 @@ async function buildLedgerPlans(
   usError: string | null;
   currentUsValueInr: number;
   usHoldingsCount: number;
+  committed: {
+    totalInr: number;
+    notYetInLedgerInr: number;
+    monthTotalInr: number;
+    bySleeve: { sleeve: string; alreadyInr: number; targetInr: number; amountInr: number; saturated: boolean }[];
+  };
 }> {
-  const empty = { indiaPlan: null, usPlan: null, currentUsValueInr: 0, usHoldingsCount: 0 };
+  const empty = {
+    indiaPlan: null,
+    usPlan: null,
+    currentUsValueInr: 0,
+    usHoldingsCount: 0,
+    committed: { totalInr: 0, notYetInLedgerInr: 0, monthTotalInr: 0, bySleeve: [] },
+  };
   try {
     const ledger = await loadHoldingsLedger();
 
@@ -103,6 +141,41 @@ async function buildLedgerPlans(
     const navSnapshot = await fetchNavSnapshot();
     const navs = navMap(navSnapshot);
 
+    // 🔴 THIS MONTH'S SAVED CONTRIBUTIONS COUNT TOWARDS A FUND'S CURRENT WEIGHT.
+    //
+    // Both splits are cash-flow rebalancing: a fund's share is driven by how far
+    // BELOW its target the ledger says it sits. Between saving a plan and the
+    // next sync the ledger has not moved, so a fund the user just put ₹80,000
+    // into still looked as underweight as before and Recalculate suggested
+    // topping it up again — arithmetically right, practically wrong, because it
+    // answered with information the user had already superseded.
+    //
+    // Only the part the ledger CANNOT yet see is added; anything already synced
+    // is inside `currentValue()` and adding it again would count it twice
+    // (rule 62's trap). See committedThisMonth().
+    const committed = await loadCommittedThisMonth(ledger);
+    const alreadyIn = (key: string) => committed.notYetInLedgerByKey.get(key) ?? 0;
+
+    // 🔴 THE TARGET PERCENTAGES APPLY TO THE MONTH'S TOTAL, NOT TO THIS
+    // INSTALMENT (user instruction, 2026-09-06). Splitting only the new money at
+    // 80/20 after ₹1,00,000 has already gone into India ends the month at 94%
+    // India — following a target in name while missing it in fact. The sleeve
+    // FRACTIONS are untouched and still come from the valuation tilt; only the
+    // rupees are redirected, toward whichever sleeve is furthest behind where
+    // the month should end. See allocateAcrossSleeves().
+    const sleeveGaps = allocateAcrossSleeves({
+      newAmountInr: monthlyAmountInr,
+      targetFractionBySleeve: {
+        india: Math.max(0, 1 - targets.total),
+        us_etf: targets.etf,
+        us_stock: targets.stock,
+      },
+      alreadyBySleeve: committed.committedBySleeve,
+    });
+    const sleeveAmount = (s: 'india' | 'us_etf' | 'us_stock') =>
+      sleeveGaps.find((g) => g.sleeve === s)?.amountInr ?? 0;
+    const indiaSleeveInr = sleeveAmount('india');
+
     // 🔴 FILTER BY FORM. This mapped EVERY ledger row into the India mutual-fund
     // split — all 38 of them, including the 6 US stocks and the Sovereign Gold
     // Bond, because the only test was `valueInr > 0` and a US row values fine
@@ -112,6 +185,25 @@ async function buildLedgerPlans(
     // so every consumer must read `form`, never assume the collection is
     // homogeneous.
     const MF_FORMS = new Set<Holding['form']>(['SOA', 'DEMAT']);
+
+    // 🔴 A NEWLY SYNCED HOLDING THAT CANNOT BE PRICED MUST STILL BE REPORTED.
+    //
+    // Both sleeves ended with `.filter(valueInr > 0)`, which is correct for the
+    // arithmetic — a fund with no price cannot be sized — but it dropped the row
+    // with no trace. So a fund freshly imported from INDmoney, whose ISIN AMFI
+    // has not matched yet or whose price INDmoney did not return, simply never
+    // appeared on this page: no row, no exclusion, no explanation. That is
+    // indistinguishable from the sync having failed (rules 42, 51).
+    const unpriced: { schemeName: string; isin: string | null; why: string; sleeve: 'india' | 'us' }[] = [];
+    const whyUnpriced = (h: Holding, sleeve: 'india' | 'us'): string => {
+      const units = h.units?.value;
+      if (typeof units !== 'number' || !Number.isFinite(units) || units <= 0) {
+        return 'Imported, but with no unit count yet — it will be sized once a source reports units.';
+      }
+      return sleeve === 'india'
+        ? 'Imported, but no AMFI NAV has matched this ISIN yet, so it cannot be sized this month.'
+        : 'Imported, but INDmoney returned no price for it, so it cannot be sized this month.';
+    };
 
     const indiaHoldings: IndiaHolding[] = ledger
       .filter((h) => MF_FORMS.has(h.form))
@@ -125,9 +217,15 @@ async function buildLedgerPlans(
         // The ledger keys on scheme, not folio (holdings.ts rule 3), so a row
         // can span several folios. Name one only when it is unambiguous.
         folioNo: h.folios.length === 1 ? h.folios[0].folioNo : null,
-        valueInr: currentValue(h, navs) ?? 0,
+        valueInr: (currentValue(h, navs) ?? 0) + alreadyIn(h.key),
       }))
       .filter((h) => h.valueInr > 0);
+
+    for (const h of ledger.filter((x) => MF_FORMS.has(x.form))) {
+      if (((currentValue(h, navs) ?? 0) + alreadyIn(h.key)) <= 0) {
+        unpriced.push({ schemeName: h.schemeName, isin: h.isin, why: whyUnpriced(h, 'india'), sleeve: 'india' });
+      }
+    }
 
     // The US sleeve, read from the SAME ledger rather than live from the broker.
     //
@@ -147,21 +245,56 @@ async function buildLedgerPlans(
         // against the HOLDING; `symbol` is a display name, not a valid key.
         key: h.key,
         kind: classify(h.schemeName, undefined, h.schemeName),
-        valueInr: currentValue(h, navs) ?? 0,
+        valueInr: (currentValue(h, navs) ?? 0) + alreadyIn(h.key),
       }))
       .filter((h) => h.valueInr > 0);
+
+    for (const h of ledger.filter((x) => x.form === 'US')) {
+      if (((currentValue(h, navs) ?? 0) + alreadyIn(h.key)) <= 0) {
+        unpriced.push({ schemeName: h.schemeName, isin: h.isin, why: whyUnpriced(h, 'us'), sleeve: 'us' });
+      }
+    }
 
     const usdInr = await fetchUsdInr();
     const usPlan =
       usHoldings.length > 0
-        ? planUsContribution({ monthlyAmountInr, holdings: usHoldings, usdInr, targets })
+        ? planUsContribution({
+            monthlyAmountInr,
+            holdings: usHoldings,
+            usdInr,
+            targets,
+            sleeveOverrides: { etfInr: sleeveAmount('us_etf'), stockInr: sleeveAmount('us_stock') },
+          })
         : null;
 
+    const indiaPlan =
+      indiaHoldings.length > 0
+        ? planIndiaContribution({ sleeveInr: indiaSleeveInr, holdings: indiaHoldings, segmentStanding })
+        : null;
+
+    // Surfaced through the SAME channel the page already renders, so an
+    // unpriced new holding reads as "held, not topped up, and here is why"
+    // rather than being absent.
+    if (indiaPlan) {
+      for (const u of unpriced.filter((x) => x.sleeve === 'india')) {
+        const seg = classifyScheme(u.schemeName);
+        indiaPlan.excluded.push({
+          schemeName: u.schemeName,
+          isin: u.isin,
+          segment: seg,
+          segmentLabel: SEGMENT_LABEL[seg],
+          why: u.why,
+        });
+      }
+    }
+    if (usPlan) {
+      for (const u of unpriced.filter((x) => x.sleeve === 'us')) {
+        usPlan.warnings.push(`${u.schemeName}: ${u.why}`);
+      }
+    }
+
     return {
-      indiaPlan:
-        indiaHoldings.length > 0
-          ? planIndiaContribution({ sleeveInr: indiaSleeveInr, holdings: indiaHoldings, segmentStanding })
-          : null,
+      indiaPlan,
       indiaError:
         indiaHoldings.length > 0
           ? null
@@ -170,6 +303,18 @@ async function buildLedgerPlans(
       usError: usPlan ? null : 'No US holdings in the ledger yet — import them from the Holdings page to see the US split.',
       currentUsValueInr: usHoldings.reduce((s, h) => s + h.valueInr, 0),
       usHoldingsCount: usHoldings.length,
+      committed: {
+        totalInr: committed.totalCommittedInr,
+        notYetInLedgerInr: committed.totalNotYetInLedgerInr,
+        monthTotalInr: committed.totalCommittedInr + monthlyAmountInr,
+        bySleeve: sleeveGaps.map((g) => ({
+          sleeve: g.sleeve,
+          alreadyInr: Math.round(g.alreadyInr),
+          targetInr: Math.round(g.targetInr),
+          amountInr: g.amountInr,
+          saturated: g.saturated,
+        })),
+      },
     };
   } catch {
     // 🔴 Distinguish "could not read" from "nothing there" (rule 36). Both
@@ -227,9 +372,11 @@ export async function GET(request: NextRequest) {
   // Valuation and the India split are resolved FIRST and unconditionally —
   // neither depends on a broker connection.
   const { targets, tilt, segmentStanding } = await resolveTilt();
-  const indiaSleeve = Math.round(monthly * (1 - targets.total));
-  const { indiaPlan, indiaError, usPlan, usError, currentUsValueInr, usHoldingsCount } =
-    await buildLedgerPlans(indiaSleeve, monthly, targets, segmentStanding);
+  // The India sleeve is no longer `monthly × (1 − usTarget)` — it is whatever
+  // closes the month's gap to that share. buildLedgerPlans() decides it, since
+  // only it knows what the month already holds.
+  const { indiaPlan, indiaError, usPlan, usError, currentUsValueInr, usHoldingsCount, committed } =
+    await buildLedgerPlans(monthly, targets, segmentStanding);
 
   return NextResponse.json({
     targets,
@@ -241,6 +388,9 @@ export async function GET(request: NextRequest) {
     usError,
     currentUsValueInr,
     holdingsCount: usHoldingsCount,
+    /** What is already saved for this month, and how much of it the ledger has
+     *  not caught up with. Surfaced so the split can explain itself. */
+    committed,
     asOf: new Date().toISOString(),
   });
 }

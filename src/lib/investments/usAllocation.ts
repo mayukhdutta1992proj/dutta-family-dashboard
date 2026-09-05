@@ -256,14 +256,27 @@ export function planUsContribution(opts: {
   etfTargets?: Record<string, number>;
   stockTargets?: Record<string, number>;
   targets?: { total: number; etf: number; stock: number };
+  /**
+   * Explicit sleeve amounts, overriding `monthly × targets`.
+   *
+   * 🔴 Needed once the month's EXISTING investment is netted off: the caller
+   * has already worked out how much new money each sleeve should receive for
+   * the MONTH to land on target (`allocateAcrossSleeves`), and re-deriving it
+   * from `monthly × t.etf` here would discard that and split the new money at
+   * the raw percentages — the exact error that ends a month at 94% India.
+   * The target FRACTIONS are untouched either way; only the rupees differ.
+   */
+  sleeveOverrides?: { etfInr: number; stockInr: number };
 }): UsContributionPlan {
   const t = opts.targets ?? US_TARGET;
   const warnings: string[] = [];
   const monthly = Math.max(0, opts.monthlyAmountInr);
 
-  const usTotal = round(monthly * t.total);
-  const etfSleeve = round(monthly * t.etf);
-  const stockSleeve = usTotal - etfSleeve;
+  const etfSleeve = opts.sleeveOverrides ? Math.max(0, round(opts.sleeveOverrides.etfInr)) : round(monthly * t.etf);
+  const stockSleeve = opts.sleeveOverrides
+    ? Math.max(0, round(opts.sleeveOverrides.stockInr))
+    : round(monthly * t.total) - round(monthly * t.etf);
+  const usTotal = etfSleeve + stockSleeve;
 
   const etfs = opts.holdings.filter((h) => h.kind === 'etf');
   const stocks = opts.holdings.filter((h) => h.kind === 'stock');

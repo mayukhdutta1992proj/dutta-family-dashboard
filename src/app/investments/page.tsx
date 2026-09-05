@@ -121,6 +121,16 @@ interface AllocationResponse {
   indiaPlan?: IndiaPlan | null;
   indiaError?: string | null;
   plan?: Plan;
+  /** Saved for this month, and the part the ledger has not caught up with —
+   *  the split already counts the latter so a fund is not topped up twice. */
+  committed?: {
+    totalInr: number;
+    notYetInLedgerInr: number;
+    /** Already invested + what is being allocated now. Target percentages apply
+     *  to THIS, not to the instalment (rule 73). */
+    monthTotalInr: number;
+    bySleeve: { sleeve: string; alreadyInr: number; targetInr: number; amountInr: number; saturated: boolean }[];
+  };
   error?: string;
   /** Server timestamp for this read — real, never guessed client-side. */
   asOf?: string;
@@ -977,6 +987,25 @@ export default function InvestmentsPage() {
                 )
               )}
             </div>
+            {/* 🔴 SAY THAT THE SPLIT ALREADY KNOWS. Without this the weights look
+                the same as any other month while quietly steering money away
+                from funds already topped up — a correct computation with an
+                absent explanation is indistinguishable from a bug (rule 51). */}
+            {data?.committed && data.committed.totalInr > 0 && (
+              <p className="font-body text-[11px] text-emerald-300/70 mt-2 max-w-2xl">
+                {inr(data.committed.totalInr)} already saved this month, so the month totals{' '}
+                <span className="text-emerald-300">{inr(data.committed.monthTotalInr)}</span>. The
+                sleeve percentages below apply to that total, not to this instalment — so the new
+                money is steered to whichever sleeve is furthest behind where the month should end.
+                {data.committed.notYetInLedgerInr > 0 && (
+                  <>
+                    {' '}Within each sleeve, {inr(data.committed.notYetInLedgerInr)} has not appeared
+                    in a sync yet and is counted so those funds are not topped up twice.
+                  </>
+                )}
+              </p>
+            )}
+
             <div className="flex flex-wrap items-center gap-3 mt-3">
               <div className="flex items-center rounded-lg border border-white/15 bg-white/[0.04] focus-within:border-gold-400/60 transition-colors">
                 <span className="pl-3.5 text-white/40 font-body text-sm">₹</span>

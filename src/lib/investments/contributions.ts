@@ -299,6 +299,85 @@ export function mergeContributionRows(opts: {
   return { rows, changed, added, totalInr: Math.round(totalOf(rows)) };
 }
 
+export interface CommittedThisMonth {
+  /** Holding key → the part of this month's saved amount NOT yet visible in
+   *  the ledger. What a weight calculation should add. */
+  notYetInLedgerByKey: Map<string, number>;
+  /** Everything saved for the month, landed or not. */
+  totalCommittedInr: number;
+  /**
+   * Sleeve → everything committed to it this month, landed or not.
+   *
+   * 🔴 The FULL amount, deliberately — unlike `notYetInLedgerByKey`. Sleeve
+   * targets are about where the MONTH ends up, and money already synced still
+   * counts towards that. Only the fund-level WEIGHTS need the not-yet-visible
+   * refinement, because those are read from the ledger.
+   */
+  committedBySleeve: Record<ContributionSleeve, number>;
+  /** The part of it the ledger cannot yet see. */
+  totalNotYetInLedgerInr: number;
+}
+
+/**
+ * How much of this month's SAVED plan the ledger has not caught up with yet.
+ *
+ * 🔴 WHY THE CONTRIBUTION PLAN NEEDS THIS. The India and US splits are
+ * cash-flow rebalancing: each fund's share is driven by how far BELOW its
+ * target the ledger says it sits. Between saving a plan and the next sync, the
+ * ledger has not moved — so a fund the user just put ₹80,000 into still looks
+ * as underweight as before, and Recalculate cheerfully suggests topping it up
+ * again. The engine was arithmetically right and practically wrong, because it
+ * was answering with information the user had already superseded.
+ *
+ * 🔴 AND WHY IT IS NOT SIMPLY THE SAVED AMOUNT. Once the money HAS synced it is
+ * already inside the holding's value, and adding it again would count the same
+ * rupees twice — the identical trap that made the FIRE requirement fall at
+ * double the true rate (rule 62). So each row is measured against the cost
+ * basis captured when it was saved: whatever has already arrived is subtracted,
+ * and only the remainder is reported.
+ *
+ * When a row cannot be measured (no baseline, or the holding is absent from the
+ * ledger) the amount is treated as NOT yet visible. That errs toward showing a
+ * fund as already funded, so the engine directs new money elsewhere — the safe
+ * direction, since the user has just told us they invested it. The opposite
+ * assumption would pile more into a fund they had already topped up.
+ */
+export function committedThisMonth(opts: {
+  record: ContributionRecord | null;
+  /** Current cost basis per holding key, from the ledger. */
+  currentCostBasis: Map<string, number | null>;
+}): CommittedThisMonth {
+  const notYetInLedgerByKey = new Map<string, number>();
+  const committedBySleeve: Record<ContributionSleeve, number> = { india: 0, us_etf: 0, us_stock: 0 };
+  let totalCommittedInr = 0;
+  let totalNotYetInLedgerInr = 0;
+
+  for (const row of opts.record?.rows ?? []) {
+    totalCommittedInr += row.amountInr;
+    if (row.sleeve in committedBySleeve) committedBySleeve[row.sleeve] += row.amountInr;
+
+    // Anything an earlier reconciliation already confirmed is, by definition,
+    // in the ledger — only the delta above it can still be outstanding.
+    const outstanding = Math.max(0, row.amountInr - (row.reconciledAmountInr ?? 0));
+    if (outstanding <= 0) continue;
+
+    const base = row.baselineCostBasisInr;
+    const now = opts.currentCostBasis.get(row.key);
+
+    const notVisible =
+      base == null || now == null
+        ? outstanding
+        : Math.max(0, outstanding - Math.max(0, now - base));
+
+    if (notVisible > 0) {
+      notYetInLedgerByKey.set(row.key, (notYetInLedgerByKey.get(row.key) ?? 0) + notVisible);
+      totalNotYetInLedgerInr += notVisible;
+    }
+  }
+
+  return { notYetInLedgerByKey, committedBySleeve, totalCommittedInr, totalNotYetInLedgerInr };
+}
+
 // ── Planned vs actual: did the money you recorded actually go in? ────────────
 //
 // Merged in from `reconcileContribution.ts` (2026-08-31). Same concept, same

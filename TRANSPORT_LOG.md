@@ -257,3 +257,79 @@ on Node's built-in runner via `tsx`.
   session expired before those three could be exercised live.
 - Still uncovered by tests: `exitEvaluator`, `tiltEngine`, and any Playwright
   spec for `/investments` or the access-control flow.
+
+---
+
+## Transport #9
+
+**Date:** 2026-09-06
+**From:** `C:\Users\Mayuk\Downloads\New folder\dutta-dashboard` (working copy)
+**To:** `D:\Family-Final\dutta-dashboard` (git repo / Vercel source)
+**Base commit in `D` before transport:** `51c745b` "Fix investment horizon FIRE calculations and per-fund visibility", tree clean.
+
+**8 files — 6 source + both doc files. No new files, no renames, no deletions.**
+
+```
+src/lib/investments/      contributions.ts  manualSplit.ts  usAllocation.ts
+src/app/api/investments/  us-allocation/route.ts
+src/app/investments/      page.tsx
+tests/unit/               investments.test.mts
+CLAUDE.md  PROJECT_MEMORY.md
+```
+
+### What changed (CLAUDE.md rules 72–74, PROJECT_MEMORY §82–84)
+
+All three are the contribution split learning about money the ledger has not
+caught up with. Nothing outside `/investments` is touched.
+
+- **This month's saved contributions count towards a fund's weight** (§82).
+  The split is cash-flow rebalancing, so between saving a plan and the next sync
+  a fund the user had just put ₹80,000 into still looked as underweight and
+  Recalculate suggested topping it up again. `committedThisMonth()` returns only
+  the part the ledger CANNOT yet see — anything already synced sits inside
+  `currentValue()` and adding it twice is rule 62's trap.
+- **Sleeve percentages apply to the MONTH'S TOTAL, not the instalment** (§83).
+  ₹1,00,000 into India then ₹70,000 at 80/20 ended the month at **94% India**.
+  `allocateAcrossSleeves()` measures the gap to where each sleeve should END:
+  ₹36,000 / ₹34,000, landing on exactly 80/20. 🔴 **The percentages themselves
+  are untouched** — still produced by the valuation tilt; this only decides how
+  new money reaches them, and with nothing invested it reproduces the previous
+  split exactly (₹56,000 / ₹14,000), which a test pins as the no-op case.
+- **A newly synced holding that cannot be PRICED is now reported** (§84).
+  `import-indmoney` already writes forms the Horizon page accepts and
+  invalidates the ledger cache, so new holdings flowed through — but both
+  sleeves ended with `.filter(valueInr > 0)`, which dropped an unpriceable row
+  with no trace. Indistinguishable from a failed sync. They now appear in
+  `indiaPlan.excluded` / `usPlan.warnings` naming which of three causes applies.
+
+**Verification (in `D:\Family-Final\dutta-dashboard`, after transport):**
+`npm run build` ✅ compiled · `npm run lint` ✅ 0 errors (5 pre-existing
+`media-files` warnings) · `npm run test:unit` ✅ **50/50 passing** (was 41).
+All 8 files byte-identical; `git status` shows exactly 8 modified, **0 deletions**.
+
+**No dependency changes** — `package.json` untouched.
+
+**Notes / follow-ups:**
+
+- **Not verified against a live sync or a logged-in session.** The dev session
+  expires whenever the server restarts and could not be re-established, so every
+  claim here rests on 50 unit tests (10 new), type-checking, and reading the
+  import route's actual `form` values — not on an observed import. The check
+  worth doing after deploy: one INDmoney sync, then open Horizon. A new fund
+  should appear as a row if it prices, or under "held, but not topped up" with a
+  reason if it does not. Appearing in NEITHER is the case to report back.
+- **The monthly amount field is NOT reduced** by what is already invested. It
+  means "what I am allocating now"; the already-invested figure raises the
+  MONTH'S TOTAL that the percentages target, which is a different thing. Stated
+  because it is the obvious alternative reading.
+- **Honest limit of the sleeve logic:** once a sleeve is already past its share
+  for the month, new money cannot un-invest anything, so the month cannot land
+  on target (₹2,00,000 into India + ₹20,000 new ends 90.9 / 9.1). The negative
+  gap clamps to zero and the rest rescale; the total placed still equals exactly
+  what was offered.
+- **Rule 53 recurred** with `.next` holding ONLY a `dev` tree — every `/api/*`
+  route 404'd while pages served 200. Same remedy worked (stop, `rm -rf .next`,
+  restart → 401/403). Rule 53 now keys on the SYMPTOM rather than the directory
+  contents.
+- Still uncovered by tests: `exitEvaluator`, `tiltEngine`, and any Playwright
+  spec for `/investments` or the access-control flow.

@@ -4695,3 +4695,125 @@ guessing, so the split begins from the first mark written after this change.
 movement alone (both directions); both at once with the sum invariant asserted
 over arbitrary inputs including a redemption; and the degenerate edges (nothing
 held before, nothing held now) never dividing by zero.
+
+## 82. The split now knows what was already saved this month (2026-09-06)
+
+**User:** *"On the horizon page, while recalculating, ensure that recent
+investment made in that month is also taken into calculations."*
+
+Both the India and US splits are cash-flow rebalancing: a fund's share comes
+from how far BELOW its target the **ledger** says it sits. Between saving a plan
+and the next INDmoney sync the ledger has not moved — so a fund the user had
+just put ₹80,000 into still looked exactly as underweight, and Recalculate
+suggested topping it up again. The arithmetic was right; it was answering with
+information the user had already superseded.
+
+`committedThisMonth()` (`contributions.ts`, PURE, tested first per §79) returns
+the part of this month's saved record the ledger cannot yet see;
+`buildLedgerPlans()` adds it to each holding's `valueInr` before splitting.
+
+🔴 **Only the UNSEEN part is added.** Money that has already synced sits inside
+`currentValue()`, and adding it again would count the same rupees twice — the
+exact trap that made the FIRE requirement fall at double the true rate (§73).
+Each row is measured against the `baselineCostBasisInr` captured at save time,
+and anything an earlier reconciliation confirmed is excluded outright.
+
+An unmeasurable row (no baseline, or absent from the ledger) is treated as NOT
+yet visible. That errs toward showing the fund as already funded so new money
+goes elsewhere — the safe direction, because the user has just told us they
+invested it; the opposite assumption piles more into a fund they topped up.
+
+The Firestore read is best-effort: a failure degrades to zero, which is also
+what an untouched month genuinely looks like. The page states the adjustment,
+since a correct computation with an absent explanation reads as a bug (§58).
+
+**Deliberately NOT done:** the monthly amount is not reduced by what is already
+saved. That field means "what I am allocating now", and shrinking it silently
+would be a different decision from the one asked for — raised with the user
+rather than assumed.
+
+**45 unit tests passing** (4 new): unsynced money counts, synced money does not,
+a partial arrival leaves only the remainder, reconciled amounts are excluded,
+unmeasurable rows count, and a month with no record is zero rather than a crash.
+
+## 83. Sleeve targets apply to the month, not the instalment (2026-09-06)
+
+**User:** *"ensure while calculating the total investment after recalculating
+always consider the amount already invested this month. However ensure that
+sleeve percentage (80%, 20% here) is never changed due to this and it still
+uses the same method for determining percentage as it is doing now."*
+
+§82 fixed the fund-level weights but deliberately left the sleeve split alone.
+That was the wrong half to stop at: the India/US percentages were still being
+applied to the INSTALMENT rather than the month.
+
+    Rs 1,00,000 already into India, now adding Rs 70,000 at 80/20
+      splitting the new money 80/20  ->  month ends 94% India
+      closing the gap to the target  ->  month ends exactly 80/20
+
+`allocateAcrossSleeves()` (`manualSplit.ts`, PURE) measures the gap to where
+each sleeve should END the month:
+
+| Already invested | New money | Month ends |
+|---|---|---|
+| nothing | India 56,000 · US 14,000 | 80.0 / 20.0 |
+| Rs 1,00,000 India | India 36,000 · US 34,000 | 80.0 / 20.0 |
+| Rs 50,000 India + 10,000 US | India 54,000 · US 16,000 | 80.0 / 20.0 |
+| Rs 2,00,000 India (over) | India 0 · US 20,000 | 90.9 / 9.1 |
+
+🔴 **The percentages themselves are untouched.** They remain an input from the
+valuation tilt; this only decides how new money reaches them. With nothing yet
+invested it reproduces the previous plain split exactly — a test pins that
+no-op case, because "the method for determining percentage is unchanged" is the
+user's actual constraint and the easiest thing to break silently.
+
+The last row is the honest limit: once a sleeve is past its share, new money
+cannot un-invest anything, so the month simply cannot land on target. The
+negative gap clamps to zero, the rest rescale, and the total placed still equals
+exactly what was offered.
+
+`planUsContribution` gained `sleeveOverrides` — re-deriving `monthly × t.etf`
+inside would have thrown the calculation away and split at raw percentages
+again. `committedThisMonth` gained `committedBySleeve`, which is the FULL
+committed amount per sleeve (unlike `notYetInLedgerByKey`): sleeve targets are
+about where the month ends up, and synced money still counts towards that.
+
+**50 unit tests passing** (5 new): the month lands on target; the no-op case
+reproduces the old split; a saturated sleeve takes nothing more; rupees sum
+exactly across awkward amounts and edges; and three sleeves keep the US
+ETF:stock ratio between themselves.
+
+## 84. New INDmoney holdings reach the Horizon page — and unpriced ones say so (2026-09-06)
+
+**User:** *"ensure if any new investment or holding comes in from INDmoney sync
+from India and US market, it gets added in the horizon page automatically."*
+
+Checked rather than assumed, and the plumbing was already right:
+`import-indmoney` writes `form: 'SOA'` for Indian MFs and `'US'` for US rows —
+exactly the forms `buildLedgerPlans()` accepts — and calls
+`invalidateHoldingsLedger()`, so the next Horizon read is fresh rather than
+waiting out the 30s memo. A new holding needs no extra step.
+
+🔴 **The real gap was silent exclusion.** Both sleeves ended with
+`.filter(valueInr > 0)`. That is correct arithmetic — a fund with no price
+cannot be sized — but it removed the row leaving nothing behind. So a fund
+freshly imported whose ISIN AMFI has not matched yet, or a US row INDmoney
+returned no `unit_price` for, simply never appeared on the page: no row, no
+exclusion, no reason. From the user's side that is indistinguishable from the
+sync having failed, which is the §58 failure again and the exact thing this
+request was about.
+
+Unpriced rows now go to `indiaPlan.excluded` (already rendered as "held, but not
+topped up") and `usPlan.warnings`, each naming which of three causes applies:
+
+- imported with no unit count yet,
+- no AMFI NAV matched this ISIN yet,
+- INDmoney returned no price.
+
+They are appended AFTER `planIndiaContribution()` runs, deliberately — its
+`rows + excluded === holdings` count assertion (§58) would otherwise trip on
+rows it was never given.
+
+**50 unit tests passing**, lint clean. Not verified against a live sync: the
+dev session expires on server restart, so the ledger path is covered by
+reasoning and the route's own compile, not by an observed import.

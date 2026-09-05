@@ -17,8 +17,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { redistribute, rescaleBuckets } from '../../src/lib/investments/manualSplit';
-import { reconcileContribution, reconcileState, monthKey, mergeContributionRows } from '../../src/lib/investments/contributions';
+import { redistribute, rescaleBuckets, allocateAcrossSleeves } from '../../src/lib/investments/manualSplit';
+import { reconcileContribution, reconcileState, monthKey, mergeContributionRows, committedThisMonth } from '../../src/lib/investments/contributions';
 import type { ContributionRecord } from '../../src/lib/investments/contributions';
 import {
   applyDeviation,
@@ -796,4 +796,169 @@ test('splitValueChange: the degenerate edges never divide by zero', () => {
   for (const r of [opened, closed]) {
     assert.ok(Number.isFinite(r.priceChangeInr) && Number.isFinite(r.newMoneyInr) && Number.isFinite(r.priceChangePct));
   }
+});
+
+// ── this month's committed money, for the contribution split ────────────────
+
+test('committedThisMonth: money saved but not yet synced counts, money synced does not', () => {
+  // 🔴 THE CASE THIS EXISTS FOR. Save ₹80,000 into a fund; the ledger has not
+  // moved yet, so the split still sees that fund as underweight and suggests
+  // topping it up AGAIN on the next Recalculate.
+  const notSynced = committedThisMonth({
+    record: record([row('A', 80000, 500000)]),
+    currentCostBasis: new Map([['A', 500000]]), // unmoved
+  });
+  assert.equal(notSynced.notYetInLedgerByKey.get('A'), 80000);
+  assert.equal(notSynced.totalNotYetInLedgerInr, 80000);
+  assert.equal(notSynced.totalCommittedInr, 80000);
+
+  // 🔴 ...but once it HAS synced the ledger already contains it, and adding it
+  // again would count the same rupees twice — the rule 62 trap.
+  const synced = committedThisMonth({
+    record: record([row('A', 80000, 500000)]),
+    currentCostBasis: new Map([['A', 580000]]),
+  });
+  assert.equal(synced.notYetInLedgerByKey.get('A'), undefined, 'nothing left to add');
+  assert.equal(synced.totalNotYetInLedgerInr, 0);
+  assert.equal(synced.totalCommittedInr, 80000, 'still committed, just already visible');
+});
+
+test('committedThisMonth: a partial arrival leaves only the remainder', () => {
+  const half = committedThisMonth({
+    record: record([row('A', 80000, 500000)]),
+    currentCostBasis: new Map([['A', 530000]]), // ₹30,000 of it landed
+  });
+  assert.equal(half.notYetInLedgerByKey.get('A'), 50000);
+  assert.equal(half.totalNotYetInLedgerInr, 50000);
+});
+
+test('committedThisMonth: already-reconciled amounts are excluded, and unmeasurable rows count', () => {
+  // Confirmed in full by an earlier reconciliation: it is in the ledger.
+  const settled = committedThisMonth({
+    record: record([row('A', 80000, 580000, 80000)]),
+    currentCostBasis: new Map([['A', 580000]]),
+  });
+  assert.equal(settled.totalNotYetInLedgerInr, 0);
+
+  // Topped up to ₹95,000 after that: only the ₹15,000 delta is outstanding.
+  const toppedUp = committedThisMonth({
+    record: record([row('A', 95000, 580000, 80000)]),
+    currentCostBasis: new Map([['A', 580000]]),
+  });
+  assert.equal(toppedUp.notYetInLedgerByKey.get('A'), 15000);
+
+  // 🔴 Unmeasurable rows are treated as NOT yet visible — erring toward showing
+  // the fund as funded, so new money goes elsewhere. The opposite assumption
+  // would pile more into a fund the user just told us they had topped up.
+  for (const [label, base, now] of [['no baseline', null, 9999], ['not in ledger', 500000, null]] as const) {
+    const r = committedThisMonth({
+      record: record([row('A', 80000, base)]),
+      currentCostBasis: new Map([['A', now]]),
+    });
+    assert.equal(r.notYetInLedgerByKey.get('A'), 80000, label);
+  }
+});
+
+test('committedThisMonth: no record at all is zero, not a crash', () => {
+  const none = committedThisMonth({ record: null, currentCostBasis: new Map() });
+  assert.equal(none.totalCommittedInr, 0);
+  assert.equal(none.totalNotYetInLedgerInr, 0);
+  assert.equal(none.notYetInLedgerByKey.size, 0);
+});
+
+// ── sleeve allocation net of the month's existing investment ────────────────
+
+const T = { india: 0.8, us: 0.2 };
+const byS = (g: ReturnType<typeof allocateAcrossSleeves<'india' | 'us'>>) =>
+  Object.fromEntries(g.map((x) => [x.sleeve, x.amountInr])) as Record<'india' | 'us', number>;
+
+test("allocateAcrossSleeves: the month lands on target, not each instalment", () => {
+  // 🔴 THE CASE THIS EXISTS FOR. Rs 1,00,000 already into India, now adding
+  // Rs 70,000 at 80/20. Splitting the NEW money 80/20 would end the month at
+  // 94% India. The gap to where each sleeve should END sends 36,000 / 34,000.
+  const g = allocateAcrossSleeves({
+    newAmountInr: 70000,
+    targetFractionBySleeve: T,
+    alreadyBySleeve: { india: 100000, us: 0 },
+  });
+  const a = byS(g);
+  assert.equal(a.india + a.us, 70000, 'must place exactly the new money');
+  assert.equal(a.india, 36000);
+  assert.equal(a.us, 34000);
+
+  // And the MONTH ends on the target percentages, which is the actual claim.
+  const monthIndia = 100000 + a.india;
+  const monthUs = 0 + a.us;
+  assert.equal(monthIndia / (monthIndia + monthUs), 0.8);
+});
+
+test('allocateAcrossSleeves: with nothing already invested it is the plain target split', () => {
+  // The percentages themselves must be untouched — this is the no-op case, and
+  // it has to reproduce exactly what the engine did before.
+  const a = byS(allocateAcrossSleeves({
+    newAmountInr: 70000,
+    targetFractionBySleeve: T,
+    alreadyBySleeve: { india: 0, us: 0 },
+  }));
+  assert.equal(a.india, 56000);
+  assert.equal(a.us, 14000);
+  assert.equal(a.india + a.us, 70000);
+});
+
+test('allocateAcrossSleeves: a sleeve already past its share takes nothing more', () => {
+  // Rs 2,00,000 into India, adding Rs 20,000. Month total 2,20,000, so India
+  // should end at 1,76,000 — it is already 24,000 OVER. New money cannot
+  // un-invest that, so it all goes to the sleeve still behind.
+  const g = allocateAcrossSleeves({
+    newAmountInr: 20000,
+    targetFractionBySleeve: T,
+    alreadyBySleeve: { india: 200000, us: 0 },
+  });
+  const a = byS(g);
+  assert.equal(a.india, 0);
+  assert.equal(a.us, 20000);
+  assert.equal(a.india + a.us, 20000, 'never allocates more than was offered');
+  assert.equal(g.find((x) => x.sleeve === 'india')!.saturated, true);
+});
+
+test('allocateAcrossSleeves: rupees always sum exactly, and the edges are safe', () => {
+  // Awkward amounts must still add up — a plan whose parts miss the total is
+  // not a plan (same discipline as redistribute()).
+  for (const amt of [1, 7, 999, 12345, 70001]) {
+    for (const already of [0, 1, 33333, 250000]) {
+      const g = allocateAcrossSleeves({
+        newAmountInr: amt,
+        targetFractionBySleeve: T,
+        alreadyBySleeve: { india: already, us: 0 },
+      });
+      const sum = g.reduce((s2, x) => s2 + x.amountInr, 0);
+      assert.equal(sum, amt, `amt ${amt}, already ${already}`);
+      assert.ok(g.every((x) => x.amountInr >= 0 && Number.isFinite(x.amountInr)));
+    }
+  }
+
+  // Nothing to place is zero everywhere, not NaN.
+  const none = byS(allocateAcrossSleeves({
+    newAmountInr: 0, targetFractionBySleeve: T, alreadyBySleeve: { india: 5000, us: 0 },
+  }));
+  assert.equal(none.india, 0);
+  assert.equal(none.us, 0);
+});
+
+test('allocateAcrossSleeves: three sleeves, mirroring india / us_etf / us_stock', () => {
+  const t3 = { india: 0.8, us_etf: 0.14, us_stock: 0.06 };
+  const g = allocateAcrossSleeves({
+    newAmountInr: 70000,
+    targetFractionBySleeve: t3,
+    alreadyBySleeve: { india: 100000, us_etf: 0, us_stock: 0 },
+  });
+  const sum = g.reduce((s2, x) => s2 + x.amountInr, 0);
+  assert.equal(sum, 70000);
+  // Month total 1,70,000: India should end at 1,36,000 (already 1,00,000).
+  assert.equal(g.find((x) => x.sleeve === 'india')!.amountInr, 36000);
+  // The US halves keep their 14:6 ratio between themselves.
+  const etf = g.find((x) => x.sleeve === 'us_etf')!.amountInr;
+  const stock = g.find((x) => x.sleeve === 'us_stock')!.amountInr;
+  assert.equal(etf + stock, 34000);
+  assert.ok(Math.abs(etf / stock - 14 / 6) < 0.01);
 });

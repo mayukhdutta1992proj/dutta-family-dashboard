@@ -160,3 +160,93 @@ export function rescaleBuckets(
   }
   return out;
 }
+
+// ── Sleeve-level allocation, net of what the month already holds ────────────
+
+export interface SleeveGap<S extends string> {
+  /** Where the sleeve should END the month, given the month's total. */
+  targetInr: number;
+  /** Already committed to it this month. */
+  alreadyInr: number;
+  /** New money directed here. Sums across sleeves to exactly `newAmountInr`. */
+  amountInr: number;
+  /** True when the sleeve is already at or past its share for the month. */
+  saturated: boolean;
+  sleeve: S;
+}
+
+/**
+ * Splits NEW money across sleeves so the MONTH ends on its target percentages.
+ *
+ * 🔴 THE PERCENTAGES APPLY TO THE MONTH'S TOTAL, NOT TO EACH INSTALMENT. That
+ * distinction is the whole point. Invest ₹1,00,000 into India, then add
+ * ₹70,000 at a "80% India / 20% US" target: splitting the ₹70,000 at 80/20
+ * ends the month at 94% India, nowhere near the target it claimed to follow.
+ * Measuring the gap to where each sleeve SHOULD end sends ₹36,000 to India and
+ * ₹34,000 to US, landing the month at exactly 80/20.
+ *
+ * 🔴 THE TARGET FRACTIONS ARE AN INPUT AND ARE NEVER TOUCHED HERE. They come
+ * from the valuation tilt, and this function only decides how new money reaches
+ * them — it must never modify the split itself (user instruction, 2026-09-06).
+ *
+ * The gaps sum to `newAmountInr` by construction: `Σ(total×fᵢ − alreadyᵢ)` is
+ * `total − already`, and `total = already + new`. They diverge only when a
+ * sleeve is ALREADY past its share, whose gap is negative; those clamp to zero
+ * and the rest are rescaled, because new money cannot un-invest anything.
+ *
+ * A largest-remainder pass makes the rupees sum exactly — the same discipline
+ * as `redistribute()`, for the same reason: a plan whose parts do not add up to
+ * the amount being invested is not a plan.
+ */
+export function allocateAcrossSleeves<S extends string>(opts: {
+  newAmountInr: number;
+  /** Sleeve → its share of the month's TOTAL. Should sum to 1. */
+  targetFractionBySleeve: Record<S, number>;
+  /** Sleeve → what this month already committed to it. */
+  alreadyBySleeve: Record<S, number>;
+}): SleeveGap<S>[] {
+  const sleeves = Object.keys(opts.targetFractionBySleeve) as S[];
+  const newAmount = Math.max(0, Math.round(opts.newAmountInr));
+  const alreadyOf = (s: S) => Math.max(0, opts.alreadyBySleeve[s] ?? 0);
+
+  const alreadyTotal = sleeves.reduce((sum, s) => sum + alreadyOf(s), 0);
+  const monthTotal = alreadyTotal + newAmount;
+
+  const gaps = sleeves.map((s) => {
+    const targetInr = monthTotal * (opts.targetFractionBySleeve[s] ?? 0);
+    return { sleeve: s, targetInr, alreadyInr: alreadyOf(s), gap: targetInr - alreadyOf(s) };
+  });
+
+  const positive = gaps.map((g) => Math.max(0, g.gap));
+  const positiveSum = positive.reduce((a, b) => a + b, 0);
+
+  // Every sleeve already at or past its share, or nothing new to place: there
+  // is no gap to close, so fall back to the raw target split of the new money.
+  // Never leave it unallocated — the user is investing it either way.
+  const raw =
+    positiveSum > 0
+      ? positive.map((p) => (p / positiveSum) * newAmount)
+      : sleeves.map((s) => (opts.targetFractionBySleeve[s] ?? 0) * newAmount);
+
+  const rounded = raw.map((v) => Math.round(v));
+  let residue = newAmount - rounded.reduce((a, b) => a + b, 0);
+  // Largest-remainder: hand the rounding residue to the biggest rows first.
+  const order = raw
+    .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let k = 0; residue !== 0 && k < order.length * 2; k++) {
+    const i = order[k % order.length].i;
+    const step = residue > 0 ? 1 : -1;
+    if (rounded[i] + step < 0) continue;
+    rounded[i] += step;
+    residue -= step;
+  }
+
+  return gaps.map((g, i) => ({
+    sleeve: g.sleeve,
+    targetInr: g.targetInr,
+    alreadyInr: g.alreadyInr,
+    amountInr: rounded[i],
+    saturated: g.gap <= 0,
+  }));
+}
