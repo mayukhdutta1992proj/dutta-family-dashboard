@@ -32,7 +32,8 @@ import {
 } from '../../src/lib/investments/goals';
 import { classifyScheme, planIndiaContribution } from '../../src/lib/investments/indiaAllocation';
 import { planUsContribution } from '../../src/lib/investments/usAllocation';
-import { isValidHoldingKey, splitValueChange } from '../../src/lib/investments/holdings';
+import { isValidHoldingKey, splitValueChange, findRekeyedTwin } from '../../src/lib/investments/holdings';
+import { MASK, formatInr } from '../../src/components/investments/AmountPrivacy';
 
 // ── manualSplit ─────────────────────────────────────────────────────────────
 
@@ -961,4 +962,94 @@ test('allocateAcrossSleeves: three sleeves, mirroring india / us_etf / us_stock'
   const stock = g.find((x) => x.sleeve === 'us_stock')!.amountInr;
   assert.equal(etf + stock, 34000);
   assert.ok(Math.abs(etf / stock - 14 / 6) < 0.01);
+});
+
+// ── a provider re-keying vs a genuinely new holding ─────────────────────────
+
+const hRow = (key: string, schemeName: string, form: string) =>
+  ({ key, isin: key, schemeName, form, units: { value: 1, source: 'indmoney', asOf: '2026-09-08' },
+     folios: [], lots: [], flags: [], conflicts: [] }) as never;
+
+const LEDGER = [
+  hRow('US:VOO', 'Vanguard S&P 500 ETF', 'US'),
+  hRow('US:QQQ', 'Invesco QQQ Trust, Series 1', 'US'),
+  // An INDIAN fund, so the cross-sleeve case below is real rather than a US
+  // row wearing an ISIN — the fixture said 'US' at first and the test failed
+  // for that reason alone, which is worth keeping honest.
+  hRow('INF179K01BB8', 'HDFC Flexi Cap Fund', 'SOA'),
+];
+
+test('findRekeyedTwin: a genuinely NEW stock is never blocked', () => {
+  // 🔴 THE CASE THE GUARD MUST NOT BREAK. Meta arriving from INDmoney shares
+  // its name with nothing held, so it imports normally and reaches both the
+  // Holdings page and the Horizon split.
+  for (const [key, name] of [
+    ['US:META', 'Meta Platforms, Inc.'],
+    ['US:AAPL', 'Apple Inc.'],
+    ['US:VTI', 'Vanguard Total Stock Market ETF'],
+  ] as const) {
+    assert.equal(
+      findRekeyedTwin({ incomingKey: key, incomingSchemeName: name, form: 'US', ledger: LEDGER }),
+      null,
+      name,
+    );
+  }
+});
+
+test('findRekeyedTwin: a provider re-keying the SAME holding is caught', () => {
+  // INDmoney changed investment_code from a numeric id to a ticker, which is
+  // what duplicated the whole US sleeve (rule 75).
+  const twin = findRekeyedTwin({
+    incomingKey: 'US:118951',
+    incomingSchemeName: 'Vanguard S&P 500 ETF',
+    form: 'US',
+    ledger: LEDGER,
+  });
+  assert.equal(twin?.key, 'US:VOO');
+
+  // Case and surrounding whitespace must not let it slip through.
+  assert.equal(
+    findRekeyedTwin({ incomingKey: 'US:1', incomingSchemeName: '  vanguard s&p 500 etf ', form: 'US', ledger: LEDGER })?.key,
+    'US:VOO',
+  );
+
+  // The SAME key is an update, not a duplicate — it must pass straight through.
+  assert.equal(
+    findRekeyedTwin({ incomingKey: 'US:VOO', incomingSchemeName: 'Vanguard S&P 500 ETF', form: 'US', ledger: LEDGER }),
+    null,
+  );
+});
+
+test('findRekeyedTwin: it never reaches across sleeves, and an empty name matches nothing', () => {
+  // A same-named MF must not be mistaken for a US re-key, and vice versa —
+  // the collection is not homogeneous (rule 50).
+  assert.equal(
+    findRekeyedTwin({ incomingKey: 'US:HDFC', incomingSchemeName: 'HDFC Flexi Cap Fund', form: 'US', ledger: LEDGER }),
+    null,
+    'an Indian fund of the same name is a different sleeve',
+  );
+  assert.equal(
+    findRekeyedTwin({ incomingKey: 'US:X', incomingSchemeName: '   ', form: 'US', ledger: LEDGER }),
+    null,
+    'a blank name must not match the first row it sees',
+  );
+  assert.equal(
+    findRekeyedTwin({ incomingKey: 'US:X', incomingSchemeName: 'Meta', form: 'US', ledger: [] }),
+    null,
+    'an empty ledger',
+  );
+});
+
+// ── hide amounts ────────────────────────────────────────────────────────────
+
+test('formatInr is the one rupee formatter, and the mask carries no digits', () => {
+  // The three investments pages each had their own copy of this before; the
+  // hide-amounts toggle depends on every figure going through one place.
+  assert.equal(formatInr(100000), '₹1,00,000');
+  assert.equal(formatInr(24933.6), '₹24,934');
+  assert.equal(formatInr(0), '₹0');
+  // A mask that leaked a digit — or its length tracked the amount — would give
+  // the figure away to anyone glancing at the screen.
+  assert.equal(/[0-9]/.test(MASK), false);
+  assert.ok(MASK.length > 0);
 });

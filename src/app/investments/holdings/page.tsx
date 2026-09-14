@@ -6,6 +6,7 @@
 // closed by AMFI directive, Account Aggregator needs FIU licensing, and
 // Groww's MCP explicitly refuses mutual funds — so a path that works without
 // any import has to exist.
+import { HideAmountsToggle, MASK, formatInr, useHideAmounts } from '@/components/investments/AmountPrivacy';
 //
 // "Sync from INDmoney" is the automated path, covering BOTH US stocks/ETFs and
 // Indian mutual funds. It updates units and value only: INDmoney carries no
@@ -44,9 +45,6 @@ const TRAIL = [
   { label: 'Investment Horizon', path: '/investments' },
 ] as const;
 
-function inr(n: number) {
-  return '₹' + Math.round(n).toLocaleString('en-IN');
-}
 
 function Micro({ children }: { children: React.ReactNode }) {
   return <div className="font-body text-[10px] uppercase tracking-[0.18em] text-white/40">{children}</div>;
@@ -203,6 +201,13 @@ const FLAG_LABEL: Record<string, string> = {
 export default function HoldingsPage() {
   const { user, loading } = useAuth();
   const router = useRouter();
+
+  // 🔴 Hide-amounts toggle (shared across Horizon, Goals and Holdings). Every
+  // rupee figure on this page formats through `inr`, so shadowing it here masks
+  // them all while percentages stay visible. Declared with the other hooks,
+  // ABOVE any early return — a hook placed after one broke this page before.
+  const [amountsHidden, toggleAmounts] = useHideAmounts();
+  const inr = (n: number) => (amountsHidden ? MASK : formatInr(n));
 
   const [data, setData] = useState<HoldingsResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1096,9 +1101,12 @@ export default function HoldingsPage() {
                     <li className="text-white/70" aria-current="page">Holdings</li>
                   </ol>
                 </nav>
-                <h1 className="font-display text-[28px] sm:text-[34px] font-semibold leading-tight mt-2">
-                  Holdings ledger
-                </h1>
+                <div className="flex items-center gap-3 mt-2">
+                  <h1 className="font-display text-[28px] sm:text-[34px] font-semibold leading-tight">
+                    Holdings ledger
+                  </h1>
+                  <HideAmountsToggle hidden={amountsHidden} onToggle={toggleAmounts} />
+                </div>
               </div>
               <button
                 onClick={() => offlineSafeNavigate(router, '/investments')}

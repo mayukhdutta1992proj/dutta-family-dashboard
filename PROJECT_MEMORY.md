@@ -4817,3 +4817,120 @@ rows it was never given.
 **50 unit tests passing**, lint clean. Not verified against a live sync: the
 dev session expires on server restart, so the ledger path is covered by
 reasoning and the route's own compile, not by an observed import.
+
+## 85. The US duplication returned — and the earlier guard never covered it (2026-09-08)
+
+**User:** *"why the US stocks are repeating in horizon and holding."*
+
+All six US positions were duplicated again, four days after §72 cleaned up the
+same symptom. The cause was NOT the same, and §72's fix could never have
+prevented it.
+
+**INDmoney changed `investment_code`.** Numeric until 2026-08-31, ticker from
+2026-09-08:
+
+| Written | Key | Units |
+|---|---|---|
+| Aug 31 | `US:118951` | 0.144586462 |
+| Sep 8 13:14 | `US:VOO` | 0.1445864 |
+
+Same position (units agree to ~1e-6 in all six pairs), but a different key, so
+`mergeLedger()` created new rows rather than updating and the sleeve (~₹25,000)
+was counted twice on both Holdings and the Horizon split.
+
+🔴 **The guard recorded in §72 was on the wrong door.** `isValidHoldingKey()`
+was tightened to require `US:<digits>` and written up as preventing recurrence —
+but `import-indmoney` writes `` `US:${r.investmentCode}` `` and **never calls
+it**. That guard only ever covered manual entry. The claim was stated more
+broadly than was true, and this is what it cost.
+
+### Cleanup, on the user's rule
+
+*"Match from the holding page. If there is a change in price, that's the actual
+one. Remove the other one."* — pair by the NAME shown on Holdings, keep the row
+whose `lastPrice.asOf` is current, drop the stale twin. Two pairs needed a hand
+alias, because INDmoney renders the same company two ways ("NVIDIA Corporation"
+vs "... Common Stock"); units were the CHECK, never the identifier (rule 26).
+
+**`acquiredWindow` was migrated off every dying row first.** INDmoney supplies
+no acquisition dates (rule 47), so that manually-stated bound cannot be
+re-derived — losing it would have silently disabled the exit evaluator for the
+whole US sleeve. 12 rows → 6, verified by re-reading; all six keep their window.
+
+### Prevention
+
+The import now detects an incoming US row whose key is new while an existing US
+row carries the same `schemeName`, and **refuses the write**, naming both codes
+in `needsReview`. It deliberately does NOT auto-re-key: deciding two rows are
+the same position is the coincidence-matching that has produced wrong answers
+here before, and merging two genuinely different holdings is worse than
+reporting a duplicate.
+
+**The durable lesson:** a provider's identifier is not a stable key, and a
+guard's scope must be verified against the path that actually writes — not
+assumed from where the validator lives.
+
+## 85.1 A new holding must not be caught by the re-key guard (2026-09-08)
+
+**User:** *"in case new stocks comes in from indmoney, for example Meta, hope it
+gets automatically added in holding and horizon page."*
+
+A fair thing to check immediately after §85, where a guard turned out not to
+cover the path it was written up as covering. So rather than assert it, the
+check was made testable: the twin detection moved out of the import route into
+`findRekeyedTwin()` in `holdings.ts` — PURE — and four cases are pinned:
+
+| Case | Expected |
+|---|---|
+| Meta / Apple / VTI arriving new | **not blocked** — imports normally |
+| `US:118951` arriving for a name held as `US:VOO` | caught (the §85 re-key) |
+| `US:VOO` arriving for `US:VOO` | not blocked — that is an update |
+| An Indian fund sharing a US row's name | not blocked — different sleeve |
+
+The path a new holding takes needs no special handling: `import-indmoney`
+writes it with `form: 'US'`, which is what `buildLedgerPlans()` accepts, and
+calls `invalidateHoldingsLedger()` — so it reaches the Holdings page and the US
+split on the next read (§84). If it arrives without a price it is REPORTED as
+unpriced rather than silently dropped, also §84.
+
+🔴 **The first run of the cross-sleeve test FAILED, and the fixture was wrong,
+not the code** — the Indian fund had been built with `form: 'US'`, so the
+function correctly matched it. Recorded because the instinct on a red test is to
+suspect the code, and here that would have led to weakening a guard that was
+behaving exactly as specified.
+
+**53 unit tests passing.**
+
+## 86. Hide-amounts toggle on Horizon, Goals and Holdings (2026-09-14)
+
+**User** (with an INDmoney screenshot, eye icon circled): *"Add a toggle button
+in horizon, goals and holding page so that no amount is displayed and only %
+change is getting displayed."*
+
+`src/components/investments/AmountPrivacy.tsx` is the single owner: `formatInr()`,
+`MASK` (`•••••`), `useHideAmounts()` and `<HideAmountsToggle>`, placed beside
+each page's title.
+
+**It consolidated three copies first.** Each page defined an identical
+module-level `inr()`. Adding the mask to each separately would have meant three
+things to keep in step — the rule 58 pattern that has produced every desync in
+this feature. The local copies were removed; each component now shadows `inr`
+with a hidden-aware version, declared right after `useRouter()` and above every
+early return. Lint confirmed no memoised callback captures it (still exactly the
+five pre-existing warnings), so nothing can go stale when toggled.
+
+What is masked: every `inr()` figure (including toasts), the two USD cells, and
+the three Horizon amount inputs, which become `readOnly` with a masked
+placeholder. What stays visible: all percentages — the point of the feature —
+plus unit counts and data-entry form fields.
+
+**Shared and persistent by design.** Hiding amounts on Holdings and then opening
+Goals must not reveal them, which is exactly when the toggle is being relied on.
+localStorage holds the preference (with an in-memory fallback when storage is
+blocked, so the button never silently does nothing), and `useSyncExternalStore`
+updates every mounted consumer and other open tabs together. The server
+snapshot is "shown", so the first paint matches the server render.
+
+**54 unit tests passing** (formatter output, and that the mask carries no digits).
+**Not verified in a browser** — the dev session requires login, which could not
+be established here.

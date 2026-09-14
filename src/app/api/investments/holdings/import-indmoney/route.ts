@@ -30,7 +30,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb, withFirestoreRetry } from '@/lib/firebaseAdmin';
 import { isInvestmentsAccessRequest } from '@/lib/authGuard';
 import { NotConnectedError, callTool } from '@/lib/investments/indmoneyMcp';
-import { Holding, IncomingHolding, holdingKey, isValidIsin, mergeLedger } from '@/lib/investments/holdings';
+import { Holding, IncomingHolding, findRekeyedTwin, holdingKey, isValidIsin, mergeLedger } from '@/lib/investments/holdings';
 import { fetchNavSnapshot, resolveIsinSafely } from '@/lib/investments/navFeed';
 import { computeIndmoneySignal } from '@/lib/investments/indmoneySignal';
 import { saveSyncRecord } from '@/lib/investments/investmentStore';
@@ -376,8 +376,44 @@ export async function POST(request: NextRequest) {
         continue;
       }
       seenCodes.add(r.investmentCode);
+
+      // 🔴 THE PROVIDER'S CODE CAN CHANGE, AND A CHANGED CODE MUST NOT MINT A
+      // SECOND ROW FOR A POSITION ALREADY HELD.
+      //
+      // `investment_code` was a numeric id until 2026-09-08 and is a ticker
+      // since — so `US:118951` became `US:VOO`, the merge saw an unknown key,
+      // and every US holding was duplicated with the sleeve counted twice. It
+      // had already happened once before and was misdiagnosed as a stray
+      // writer; the real cause is that this key is the PROVIDER's identifier
+      // and is not stable.
+      //
+      // Auto-re-keying is deliberately NOT done. Deciding two rows are the same
+      // position is exactly the coincidence-matching that has produced wrong
+      // answers here before (rules 26, 49), and merging two genuinely different
+      // holdings is worse than reporting a duplicate. So this REFUSES the write
+      // and names both keys, leaving the existing row untouched and correct.
+      const incomingKey = `US:${r.investmentCode}`;
+      const twin = findRekeyedTwin({
+        incomingKey,
+        incomingSchemeName: r.schemeName,
+        form: 'US',
+        ledger,
+      });
+      if (twin) {
+        usReview.push({
+          schemeName: r.schemeName,
+          units: r.units,
+          reason:
+            `INDmoney's instrument code for this holding is now "${r.investmentCode}", but it is already ` +
+            `recorded under "${twin.key.replace('US:', '')}". Importing it would create a second copy and ` +
+            `double-count the position, so it was left alone — confirm they are the same holding, then ` +
+            `remove the old row on this page.`,
+        });
+        continue;
+      }
+
       incoming.push({
-        isin: `US:${r.investmentCode}`,
+        isin: incomingKey,
         schemeName: r.schemeName,
         form: 'US',
         units: r.units,

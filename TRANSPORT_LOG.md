@@ -333,3 +333,67 @@ All 8 files byte-identical; `git status` shows exactly 8 modified, **0 deletions
   contents.
 - Still uncovered by tests: `exitEvaluator`, `tiltEngine`, and any Playwright
   spec for `/investments` or the access-control flow.
+
+---
+
+## Transport #10
+
+**Date:** 2026-09-14
+**From:** `C:\Users\Mayuk\Downloads\New folder\dutta-dashboard` (working copy)
+**To:** `D:\Family-Final\dutta-dashboard` (git repo / Vercel source)
+**Base commit in `D` before transport:** `fa0e7c1` "Apply sleeve targets to the month's total, not each instalment", tree clean.
+
+**9 files — 1 NEW, 6 modified source, both doc files. No renames, no deletions.**
+
+```
+NEW  src/components/investments/AmountPrivacy.tsx
+     src/lib/investments/holdings.ts
+     src/app/api/investments/holdings/import-indmoney/route.ts
+     src/app/investments/page.tsx  goals/page.tsx  holdings/page.tsx
+     tests/unit/investments.test.mts
+     CLAUDE.md  PROJECT_MEMORY.md
+```
+
+### What changed (CLAUDE.md rules 61 amended, 75–76; PROJECT_MEMORY §85–86)
+
+- **US duplication fixed at its real cause** (§85). INDmoney changed
+  `investment_code` from a numeric id to a ticker, so the import minted
+  `US:VOO` beside `US:118951` and every US holding doubled — the second
+  occurrence. Rule 61's earlier `isValidHoldingKey()` guard was on the wrong
+  door: the import route never calls it, and rule 61 now says so.
+  `findRekeyedTwin()` (pure, tested) now makes the import REFUSE a new key whose
+  name matches an existing holding in the same sleeve, naming both codes for
+  review. It never auto-re-keys, and a genuinely new stock (e.g. Meta) is not
+  caught — a test pins that case.
+- **Hide-amounts toggle** (§86) — an eye button beside the title on Horizon,
+  Goals and Holdings masks every rupee and dollar figure while percentages stay
+  visible. One shared owner (`AmountPrivacy.tsx`) replaced three identical
+  local `inr()` copies. The preference is shared across the three pages,
+  survives a reload, and syncs across tabs.
+
+**Verification (in `D:\Family-Final\dutta-dashboard`, after transport):**
+`npm run build` ✅ compiled · `npm run lint` ✅ 0 errors (5 pre-existing
+`media-files` warnings) · `npm run test:unit` ✅ **54/54 passing** (was 50).
+All 9 files byte-identical; `git status` shows 8 modified + 1 new directory,
+**0 deletions**.
+
+**No dependency changes** — `package.json` untouched.
+
+**Notes / follow-ups:**
+
+- 🔴 **Rule 7: a NEW directory ships** — `src/components/investments/`. Anything
+  copying this change by hand must include it, or the three pages fail to build
+  on a missing import.
+- **Firestore was already corrected in this session** (shared project, so
+  already live): the six stale numeric US rows deleted, with each row's
+  `acquiredWindow` migrated onto its ticker twin first — INDmoney supplies no
+  acquisition dates, so losing it would have disabled the exit evaluator for the
+  US sleeve. Backed up before deletion; verified by re-reading (12 → 6 rows).
+- **The toggle was NOT seen in a browser.** The dev session needs a login that
+  could not be established; verification is compile, lint and unit tests only.
+  After deploy: tap the eye on one page, confirm amounts mask and percentages
+  remain, then open the other two and confirm they are still hidden.
+- **Deliberately left visible:** unit counts on Holdings (not money, though
+  units × price does imply value) and data-entry form fields.
+- Still uncovered by tests: `exitEvaluator`, `tiltEngine`, and any Playwright
+  spec for `/investments` or the access-control flow.

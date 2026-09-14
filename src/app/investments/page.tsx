@@ -18,6 +18,7 @@
 // as one. Keep it visually distinct if this page is ever restyled.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HideAmountsToggle, MASK, formatInr, useHideAmounts } from '@/components/investments/AmountPrivacy';
 import { useRouter } from 'next/navigation';
 import { createPortal } from 'react-dom';
 import AppShell from '@/components/layout/AppShell';
@@ -167,9 +168,6 @@ const INITIAL_MONTHLY = 70000;
  */
 const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
-function inr(n: number) {
-  return '₹' + Math.round(n).toLocaleString('en-IN');
-}
 
 /** Formats the server's `asOf` ISO stamp — never a client-guessed time. */
 function asOfTime(iso: string | undefined): string | null {
@@ -227,6 +225,13 @@ function SectionSkeleton({ label, children }: { label: string; children: React.R
 export default function InvestmentsPage() {
   const { user, loading } = useAuth();
   const router = useRouter();
+
+  // 🔴 Hide-amounts toggle (shared across Horizon, Goals and Holdings). Every
+  // rupee figure on this page formats through `inr`, so shadowing it here masks
+  // them all while percentages stay visible. Declared with the other hooks,
+  // ABOVE any early return — a hook placed after one broke this page before.
+  const [amountsHidden, toggleAmounts] = useHideAmounts();
+  const inr = (n: number) => (amountsHidden ? MASK : formatInr(n));
 
   const [monthly, setMonthly] = useState(String(INITIAL_MONTHLY));
   const [data, setData]       = useState<AllocationResponse | null>(null);
@@ -892,9 +897,12 @@ export default function InvestmentsPage() {
                     <li className="text-white/70" aria-current="page">Investment Horizon</li>
                   </ol>
                 </nav>
-                <h1 className="font-display text-[28px] sm:text-[34px] font-semibold leading-tight mt-2">
-                  Monthly contribution plan
-                </h1>
+                <div className="flex items-center gap-3 mt-2">
+                  <h1 className="font-display text-[28px] sm:text-[34px] font-semibold leading-tight">
+                    Monthly contribution plan
+                  </h1>
+                  <HideAmountsToggle hidden={amountsHidden} onToggle={toggleAmounts} />
+                </div>
               </div>
               <div className="flex items-center gap-2 self-start sm:self-auto">
                 {/* Sub-page, same relationship as this page has to Finance:
@@ -1012,7 +1020,10 @@ export default function InvestmentsPage() {
                 <input
                   type="number"
                   min={0}
-                  value={monthly}
+                  value={amountsHidden ? '' : monthly}
+                  placeholder={amountsHidden ? MASK : undefined}
+                  readOnly={amountsHidden}
+                  title={amountsHidden ? 'Show amounts to change this' : undefined}
                   onChange={(e) => setMonthly(e.target.value)}
                   className="w-40 bg-transparent px-2.5 py-2.5 font-display text-lg tabular-nums outline-none"
                 />
@@ -1302,8 +1313,9 @@ export default function InvestmentsPage() {
                                       type="number"
                                       min={0}
                                       max={data.indiaPlan!.sleeveInr}
-                                      value={inputValue(r.isin, amount)}
-                                      placeholder="0"
+                                      value={amountsHidden ? '' : inputValue(r.isin, amount)}
+                                      placeholder={amountsHidden ? MASK : '0'}
+                                      readOnly={amountsHidden}
                                       aria-label={`Amount for ${r.schemeName}`}
                                       onChange={(e) => onAmountChange(r.isin, e.target.value, setPins)}
                                       onBlur={() => onAmountBlur(r.isin)}
@@ -1627,7 +1639,7 @@ export default function InvestmentsPage() {
                                   <div className="lg:hidden text-xs mt-1 tabular-nums text-white/45">
                                     {sleeveInr > 0 ? ((r.amountInr / sleeveInr) * 100).toFixed(1) : '0.0'}% of sleeve
                                     {' · '}
-                                    {r.amountUsd === null ? '—' : '$' + r.amountUsd.toFixed(2)}
+                                    {r.amountUsd === null ? '—' : amountsHidden ? MASK : '$' + r.amountUsd.toFixed(2)}
                                   </div>
                                   <div className="lg:hidden text-xs mt-1.5 leading-relaxed max-w-[15rem]">
                                     {r.pinned ? <span className="text-gold-400/70">Set by you. </span> : null}
@@ -1640,8 +1652,9 @@ export default function InvestmentsPage() {
                                     <input
                                       type="number"
                                       min={0}
-                                      value={inputValue(r.key, r.amountInr)}
-                                      placeholder="0"
+                                      value={amountsHidden ? '' : inputValue(r.key, r.amountInr)}
+                                      placeholder={amountsHidden ? MASK : '0'}
+                                      readOnly={amountsHidden}
                                       aria-label={`Amount for ${r.symbol}`}
                                       onChange={(e) => onAmountChange(r.key, e.target.value, setUsPins)}
                                       onBlur={() => onAmountBlur(r.key)}
@@ -1669,7 +1682,7 @@ export default function InvestmentsPage() {
                                   {sleeveInr > 0 ? ((r.amountInr / sleeveInr) * 100).toFixed(1) : '0.0'}%
                                 </td>
                                 <td className="hidden lg:table-cell py-3.5 text-right tabular-nums text-white/45">
-                                  {r.amountUsd === null ? '—' : '$' + r.amountUsd.toFixed(2)}
+                                  {r.amountUsd === null ? '—' : amountsHidden ? MASK : '$' + r.amountUsd.toFixed(2)}
                                 </td>
                                 <td className="hidden lg:table-cell py-3.5 pl-8 text-white/45 text-xs leading-relaxed max-w-md">
                                   {r.pinned ? <span className="text-gold-400/70">Set by you. </span> : null}

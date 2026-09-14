@@ -823,3 +823,40 @@ export function splitValueChange(opts: {
 
   return { priceChangeInr, priceChangePct: pct(priceChangeInr), newMoneyInr };
 }
+
+// ── A provider re-keying an existing holding ────────────────────────────────
+
+/**
+ * Finds an existing holding that an incoming row appears to be a RE-KEYED copy
+ * of: same sleeve, same display name, different key.
+ *
+ * 🔴 THIS MUST NEVER CATCH A GENUINELY NEW HOLDING. Its whole purpose is to
+ * stop a provider's changed identifier from minting a second row for a position
+ * already held (`US:118951` becoming `US:VOO` duplicated the entire US sleeve
+ * twice over — see rule 75). A new stock arriving from INDmoney — Meta, say —
+ * shares its name with nothing already in the ledger, so it matches nothing
+ * here and imports normally. That is the case this function has to keep right,
+ * and it is the one a test pins.
+ *
+ * Matching is on the NAME alone, deliberately narrow: the caller REFUSES the
+ * write and asks a human rather than merging, so a false positive costs a
+ * question while a false negative costs a double-counted portfolio. Units are
+ * never consulted — they are a measurement, not an identifier (rule 26).
+ */
+export function findRekeyedTwin(opts: {
+  incomingKey: string;
+  incomingSchemeName: string;
+  form: Holding['form'];
+  ledger: Holding[];
+}): Holding | null {
+  const name = opts.incomingSchemeName.trim().toUpperCase();
+  if (!name) return null;
+  return (
+    opts.ledger.find(
+      (h) =>
+        h.form === opts.form &&
+        h.key !== opts.incomingKey &&
+        h.schemeName.trim().toUpperCase() === name,
+    ) ?? null
+  );
+}

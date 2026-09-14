@@ -12,6 +12,7 @@
 // consistent with its parent, not with the rest of the app.
 
 import { useCallback, useEffect, useState } from 'react';
+import { HideAmountsToggle, MASK, formatInr, useHideAmounts } from '@/components/investments/AmountPrivacy';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/layout/AppShell';
 import { useAuth, hasInvestmentsAccess } from '@/contexts/AuthContext';
@@ -32,9 +33,6 @@ const MONTHS = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ] as const;
 
-function inr(n: number) {
-  return '₹' + Math.round(n).toLocaleString('en-IN');
-}
 
 /** Average month length — 365.25/12, so leap years don't skew a long horizon. */
 const DAYS_PER_MONTH = 365.25 / 12;
@@ -148,6 +146,13 @@ interface GoalsResponse {
 export default function GoalsPage() {
   const { user, loading } = useAuth();
   const router = useRouter();
+
+  // 🔴 Hide-amounts toggle (shared across Horizon, Goals and Holdings). Every
+  // rupee figure on this page formats through `inr`, so shadowing it here masks
+  // them all while percentages stay visible. Declared with the other hooks,
+  // ABOVE any early return — a hook placed after one broke this page before.
+  const [amountsHidden, toggleAmounts] = useHideAmounts();
+  const inr = (n: number) => (amountsHidden ? MASK : formatInr(n));
 
   // The monthly pool is NOT editable here — it lives on /investments (one
   // number, one source of truth, per the user's explicit request) and
@@ -432,9 +437,12 @@ export default function GoalsPage() {
                     <li className="text-white/70" aria-current="page">Goals</li>
                   </ol>
                 </nav>
-                <h1 className="font-display text-[28px] sm:text-[34px] font-semibold leading-tight mt-2">
-                  Life goals &amp; FIRE
-                </h1>
+                <div className="flex items-center gap-3 mt-2">
+                  <h1 className="font-display text-[28px] sm:text-[34px] font-semibold leading-tight">
+                    Life goals &amp; FIRE
+                  </h1>
+                  <HideAmountsToggle hidden={amountsHidden} onToggle={toggleAmounts} />
+                </div>
               </div>
               <button
                 onClick={() => offlineSafeNavigate(router, '/investments')}
