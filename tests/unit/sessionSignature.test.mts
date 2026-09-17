@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 
 process.env.SESSION_SECRET = 'test-secret-at-least-thirty-two-chars-long';
 
-const { signSession, verifySession } = await import('../../src/lib/sessionSignature');
+const { signSession, verifySession, checkAdminCredentials, generateOtp } = await import('../../src/lib/sessionSignature');
 
 test('a genuine System Admin session round-trips with its privileges intact', async () => {
   // The account is unchanged: same username, same exemptions. Only the proof
@@ -85,4 +85,54 @@ test('malformed and empty cookies are rejected without throwing', async () => {
 test('non-ASCII names survive the round-trip', async () => {
   const claims = await verifySession(await signSession({ role: 'general', name: 'Mayukh Dutta — দত্ত', email: 'a@b.c' }));
   assert.equal(claims?.name, 'Mayukh Dutta — দত্ত');
+});
+
+// ── System Admin credentials ───────────────────────────────────────────────
+
+test('🔴 with no ADMIN_PASSWORD, Admin/Admin is REFUSED — no fallback', () => {
+  // The old route accepted `Admin`/`Admin` whenever the variable was missing.
+  assert.equal(checkAdminCredentials('Admin', 'Admin', {}), 'not_configured');
+  assert.equal(checkAdminCredentials('Admin', '', { ADMIN_PASSWORD: '' }), 'not_configured');
+  assert.equal(checkAdminCredentials('Admin', 'Admin', { ADMIN_USERNAME: 'Admin' }), 'not_configured');
+});
+
+test('the System Admin still signs in with the configured password', () => {
+  const env = { ADMIN_USERNAME: 'Admin', ADMIN_PASSWORD: 'a-strong-test-password' };
+  assert.equal(checkAdminCredentials('Admin', 'a-strong-test-password', env), 'ok');
+  // Username keeps its 'Admin' default — it is the identity (rule 4), not a secret.
+  assert.equal(checkAdminCredentials('Admin', 'a-strong-test-password', { ADMIN_PASSWORD: 'a-strong-test-password' }), 'ok');
+});
+
+test('wrong or malformed credentials are rejected', () => {
+  const env = { ADMIN_USERNAME: 'Admin', ADMIN_PASSWORD: 'a-strong-test-password' };
+  assert.equal(checkAdminCredentials('Admin', 'Admin', env), 'invalid', 'the old default no longer works');
+  assert.equal(checkAdminCredentials('admin', 'a-strong-test-password', env), 'invalid', 'username is case-sensitive');
+  assert.equal(checkAdminCredentials('Admin', 'a-strong-test-password ', env), 'invalid');
+  assert.equal(checkAdminCredentials('Admin', undefined, env), 'invalid');
+  assert.equal(checkAdminCredentials({}, ['a-strong-test-password'], env), 'invalid', 'non-strings never match');
+});
+
+// ── One-time sign-in codes ─────────────────────────────────────────────────
+
+test('sign-in codes are always six digits, 100000–999999', () => {
+  for (let i = 0; i < 5000; i++) {
+    const code = generateOtp();
+    assert.match(code, /^[1-9]\d{5}$/);
+  }
+});
+
+test('sign-in codes are spread across the range, not clustered', () => {
+  // A coarse sanity check that the generator is actually random — not a
+  // statistical proof. 20,000 draws over 9 leading digits: each should land
+  // near 2,222; a broken generator (constant, or stuck in a band) fails hard.
+  const counts = new Array(10).fill(0);
+  const seen = new Set<string>();
+  for (let i = 0; i < 20000; i++) {
+    const code = generateOtp();
+    counts[Number(code[0])]++;
+    seen.add(code);
+  }
+  assert.equal(counts[0], 0);
+  for (let d = 1; d <= 9; d++) assert.ok(counts[d] > 1800 && counts[d] < 2700, `leading ${d}: ${counts[d]}`);
+  assert.ok(seen.size > 19000, `expected mostly distinct codes, got ${seen.size}`);
 });

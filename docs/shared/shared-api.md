@@ -71,5 +71,7 @@ export async function GET(request: NextRequest) {
 | `GOOGLE_DRIVE_*` | Drive OAuth client credentials |
 | `GEMINI_API_KEY` | Google Gemini API (travel AI only) |
 | `EMAIL_*` | SMTP/email provider config |
-| `ADMIN_PASSWORD` | Hardcoded admin login password |
+| `ADMIN_USERNAME` | System Admin username (defaults to `Admin`) |
+| `ADMIN_PASSWORD` | System Admin password — **required, no default**; missing ⇒ Admin sign-in refused (503) |
+| `SESSION_SECRET` | HMAC key for the `dutta_session` cookie — **required, ≥32 chars**; missing ⇒ every sign-in refused |
 | `NEXT_PUBLIC_*` | Client-side Firebase config (if any) |

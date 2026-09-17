@@ -4993,7 +4993,41 @@ with its privileges intact.
 
 ### Still open from the same audit (not yet fixed)
 
-`Math.random()` for OTP generation, no rate limiting anywhere, plaintext broker
-OAuth tokens at rest, `ADMIN_USERNAME/PASSWORD` defaulting to `Admin`/`Admin`,
-no audit log for privileged actions, no CSP header, and one Firebase project
+~~`Math.random()` for OTP generation~~ (fixed, §88), no rate limiting anywhere,
+plaintext broker OAuth tokens at rest, ~~`ADMIN_USERNAME/PASSWORD` defaulting to
+`Admin`/`Admin`~~ (fixed, §88), no audit log for privileged actions, no CSP header, and one Firebase project
 serving both the working copy and production.
+
+## 88. Secure sign-in codes and no default Admin password (2026-09-18)
+
+Two findings from the §87 audit, fixed together because both are small and
+both live beside the session primitives in `src/lib/sessionSignature.ts`
+(extended rather than adding a file — rule 58; it still imports nothing, so
+`admin-login` keeps its zero-Firebase dependency).
+
+**OTP generation.** `send-otp` built codes with `Math.random()`, which is not a
+CSPRNG — its state can be recovered from observed outputs, and a sign-in code
+is precisely the value an attacker wants to predict. `generateOtp()` now uses
+`crypto.getRandomValues` with rejection sampling (no modulo bias) and keeps the
+same 100000–999999 range, so storage, email and verification are unchanged.
+
+**Admin password fallback.** `admin-login` read `ADMIN_PASSWORD || 'Admin'`, so a
+deployment that lost the variable accepted `Admin`/`Admin` for the one account
+exempt from every restriction. `checkAdminCredentials()` returns
+`not_configured` when the password is missing and the route answers **503**
+("Admin sign-in is not configured…"), failing closed like `SESSION_SECRET`.
+Both comparisons are constant-time and both always run. The **username keeps
+its `'Admin'` default** — it is the System Admin's identity (rule 4), not a
+secret. System Admin privileges are unchanged.
+
+**Deploy consequence:** `ADMIN_PASSWORD` must be set in Vercel before this ships,
+or Admin sign-in is refused. `.env.local.example` previously listed
+`NEXT_PUBLIC_ADMIN_USERNAME/PASSWORD=Admin` — a stale name that would bundle the
+password into browser JavaScript; it now shows server-only `ADMIN_USERNAME=Admin`
+and an empty `ADMIN_PASSWORD=`. (`ci.yml` still sets the old `NEXT_PUBLIC_` pair
+with a placeholder for the build only; nothing reads it.)
+
+**Tests:** 66 passing (5 new) — missing password refuses even `Admin`/`Admin`;
+configured password still signs in; the old default, wrong case, trailing
+space, missing and non-string values are rejected; codes are always six digits
+from 100000–999999 and spread across the range.

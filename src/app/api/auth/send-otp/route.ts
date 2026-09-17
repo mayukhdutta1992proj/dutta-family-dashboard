@@ -12,14 +12,14 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminDb } from '@/lib/firebaseAdmin';
+import { generateOtp } from '@/lib/sessionSignature';
 
 const OTP_EXPIRY_MS  = 5 * 60 * 1000;  // 5 minutes
 const RESEND_COOLDOWN_MS = 30 * 1000;  // 30s between resend requests (abuse guard)
 const BREVO_SEND_URL = 'https://api.brevo.com/v3/smtp/email';
 
-function generateCode(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-}
+// Cryptographically secure — was Math.random(), which is predictable.
+const generateCode = generateOtp;
 
 export async function POST(request: NextRequest) {
   try {

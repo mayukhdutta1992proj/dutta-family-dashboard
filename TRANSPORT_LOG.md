@@ -462,3 +462,63 @@ NEW  tests/unit/sessionSignature.test.mts
 - Remaining audit findings, not addressed here: `Math.random()` OTPs, no rate
   limiting, `Admin`/`Admin` fallback credentials, plaintext INDmoney token and
   OTP storage, no audit log, no CSP, no admin MFA.
+
+## Transport #12
+
+**Date:** 2026-09-18
+**From:** `C:\Users\Mayuk\Downloads\New folder\dutta-dashboard` (working copy)
+**To:** `D:\Family-Final\dutta-dashboard` (git repo / Vercel source)
+**Base commit in `D` before transport:** `94f4d1c` "Sign the session cookie and close the System Admin bypass", tree clean.
+
+**8 files — 0 NEW, all modified. No renames, no deletions.**
+
+```
+     src/lib/sessionSignature.ts
+     src/app/api/auth/admin-login/route.ts
+     src/app/api/auth/send-otp/route.ts
+     tests/unit/sessionSignature.test.mts
+     .env.local.example            (placeholders only — no real values)
+     docs/shared/shared-api.md
+     CLAUDE.md  PROJECT_MEMORY.md
+```
+
+### What changed (CLAUDE.md rule 78; PROJECT_MEMORY §88)
+
+- **Secure sign-in codes.** `send-otp` generated OTPs with `Math.random()`
+  (not cryptographically secure, predictable from observed outputs).
+  `generateOtp()` now uses `crypto.getRandomValues` with rejection sampling;
+  same 100000–999999 range, so storage, email and verification are unchanged.
+- **No default System Admin password.** `admin-login` used
+  `ADMIN_PASSWORD || 'Admin'`, accepting `Admin`/`Admin` whenever the variable
+  was missing. `checkAdminCredentials()` now returns `not_configured` and the
+  route answers **503** ("Admin sign-in is not configured…"). Constant-time
+  comparison of both fields. The username keeps its `'Admin'` default (it is the
+  identity, rule 4); System Admin privileges are unchanged.
+- `.env.local.example` no longer lists the stale `NEXT_PUBLIC_ADMIN_*=Admin`
+  pair (that prefix would bundle the password into the browser); it now shows
+  server-only `ADMIN_USERNAME=Admin` and an empty `ADMIN_PASSWORD=`.
+  `docs/shared/shared-api.md` lists `ADMIN_PASSWORD` and `SESSION_SECRET` as required.
+
+**Verification:**
+- Working copy, live dev server: wrong password / wrong-case username /
+  non-string body → 401; OTP request for a non-whitelisted email → 403 (no email
+  sent); existing signed session → 200. A successful Admin sign-in and a real
+  OTP delivery were NOT exercised by the agent (no credential entry, no email
+  sent) — confirm by hand after deploy.
+- In `D` after transport: `npm run build` ✅ compiled · `npm run lint` ✅ 0 errors
+  (5 pre-existing warnings) · `npm run test:unit` ✅ **66/66 passing** (was 61).
+  All 8 files byte-identical to the working copy.
+
+**No dependency changes** — `package.json` untouched.
+
+**Notes / follow-ups:**
+
+- 🔴 **DEPLOY ORDER: confirm `ADMIN_PASSWORD` is set in Vercel Production — and
+  is not `Admin` — BEFORE pushing.** Missing ⇒ System Admin sign-in is refused
+  (503). Member OTP sign-in is unaffected either way.
+- The working copy's local `.env.local` still uses the old default password; it
+  works (it is configured) but should be changed. Not modified by the agent.
+- `ci.yml` still sets `NEXT_PUBLIC_ADMIN_*` placeholders for the build only;
+  nothing reads them. Harmless, left as is.
+- Remaining audit findings: no rate limiting, plaintext INDmoney token and OTP
+  storage, no audit log, no CSP, no admin MFA.

@@ -9,7 +9,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
-import { signSession } from '@/lib/sessionSignature';
+import { checkAdminCredentials, signSession } from '@/lib/sessionSignature';
 
 const SESSION_COOKIE = 'dutta_session';
 const ADMIN_COOKIE   = 'dutta_admin_session';
@@ -19,10 +19,17 @@ export async function POST(request: NextRequest) {
   try {
     const { username, password } = await request.json();
 
-    const correctUser = process.env.ADMIN_USERNAME || 'Admin';
-    const correctPass = process.env.ADMIN_PASSWORD || 'Admin';
-
-    if (username !== correctUser || password !== correctPass) {
+    // No password fallback — a missing ADMIN_PASSWORD refuses Admin sign-in
+    // rather than accepting a guessable default. See checkAdminCredentials().
+    const check = checkAdminCredentials(username, password);
+    if (check === 'not_configured') {
+      console.error('[admin-login] ADMIN_PASSWORD is not set — refusing System Admin sign-in.');
+      return NextResponse.json(
+        { error: 'Admin sign-in is not configured on this server. Set ADMIN_PASSWORD and redeploy.' },
+        { status: 503 },
+      );
+    }
+    if (check !== 'ok') {
       return NextResponse.json({ error: 'Invalid username or password.' }, { status: 401 });
     }
 

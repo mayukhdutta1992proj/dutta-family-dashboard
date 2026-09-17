@@ -106,6 +106,59 @@ export async function signSession(claims: SessionClaims): Promise<string> {
  * any old cookie survived, which is the whole vulnerability. Everyone signs in
  * once more after this ships; that is the intended cost.
  */
+// ── System Admin credentials ───────────────────────────────────────────────
+
+export type AdminCredentialCheck = 'ok' | 'invalid' | 'not_configured';
+
+/**
+ * Checks the System Admin username/password against the environment.
+ *
+ * 🔴 NO PASSWORD FALLBACK. This used to be `ADMIN_PASSWORD || 'Admin'`, so a
+ * deployment that lost or never set the variable accepted `Admin`/`Admin` — a
+ * password anyone could guess, guarding the one account exempt from every
+ * restriction. A missing password now returns `not_configured` and the route
+ * refuses to sign anyone in as Admin, failing closed like `SESSION_SECRET`.
+ *
+ * The USERNAME keeps its `'Admin'` default: it is the account's name (rule 4),
+ * not a secret, and changing it would change the System Admin's identity.
+ *
+ * Both comparisons run in constant time and BOTH always run, so the response
+ * time says nothing about whether the username alone was right.
+ */
+export function checkAdminCredentials(
+  username: unknown,
+  password: unknown,
+  env: Record<string, string | undefined> = process.env,
+): AdminCredentialCheck {
+  const expectedUser = env.ADMIN_USERNAME || 'Admin';
+  const expectedPass = env.ADMIN_PASSWORD;
+  if (!expectedPass) return 'not_configured';
+  if (typeof username !== 'string' || typeof password !== 'string') return 'invalid';
+  const userOk = constantTimeEqual(username, expectedUser);
+  const passOk = constantTimeEqual(password, expectedPass);
+  return userOk && passOk ? 'ok' : 'invalid';
+}
+
+// ── One-time sign-in codes ─────────────────────────────────────────────────
+
+/**
+ * A 6-digit code (100000–999999) from the platform's CSPRNG.
+ *
+ * 🔴 NOT `Math.random()`. That generator is not cryptographically secure —
+ * its internal state can be recovered from observed outputs, and a sign-in
+ * code is exactly the value an attacker wants to predict. Rejection sampling
+ * removes modulo bias, so every code is equally likely.
+ */
+export function generateOtp(): string {
+  const RANGE = 900_000;
+  const limit = 2 ** 32 - (2 ** 32 % RANGE);
+  const buf = new Uint32Array(1);
+  do {
+    crypto.getRandomValues(buf);
+  } while (buf[0] >= limit);
+  return String(100_000 + (buf[0] % RANGE));
+}
+
 export async function verifySession(value: string | undefined | null): Promise<SessionClaims | null> {
   const key = secret();
   if (!key || !value) return null;
