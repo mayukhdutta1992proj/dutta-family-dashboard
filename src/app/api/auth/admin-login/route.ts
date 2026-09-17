@@ -9,6 +9,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
+import { signSession } from '@/lib/sessionSignature';
 
 const SESSION_COOKIE = 'dutta_session';
 const ADMIN_COOKIE   = 'dutta_admin_session';
@@ -43,8 +44,27 @@ export async function POST(request: NextRequest) {
     // explicitly true here (rather than omitted) so proxy.ts's fast-path
     // check never needs special-case logic for a missing field on this
     // specific login path.
-    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: 'admin', name: 'Admin', personalAccess: true, investmentsAccess: true }), cookieOpts);
-    res.cookies.set(ADMIN_COOKIE, 'true', cookieOpts);
+    // 🔴 THE ONLY PLACE `sentinel: true` IS EVER ISSUED, and it is signed.
+    // System Admin privileges are unchanged (rule 4) — this is simply the
+    // proof of them, replacing the old inference from a missing email.
+    res.cookies.set(
+      SESSION_COOKIE,
+      await signSession({
+        role: 'admin',
+        name: 'Admin',
+        email: 'admin@local',
+        sentinel: true,
+        loginAt: Date.now(),
+        personalAccess: true,
+        investmentsAccess: true,
+      }),
+      cookieOpts,
+    );
+    // The legacy boolean cookie is DELETED, not set: `dutta_admin_session=true`
+    // was a constant string that by itself granted System Admin, and an admin
+    // member who cleared their session cookie while keeping it escalated to
+    // full sentinel. Clearing it here retires it from existing browsers.
+    res.cookies.delete(ADMIN_COOKIE);
 
     return res;
   } catch (err: any) {

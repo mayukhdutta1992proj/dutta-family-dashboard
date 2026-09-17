@@ -397,3 +397,68 @@ All 9 files byte-identical; `git status` shows 8 modified + 1 new directory,
   units × price does imply value) and data-entry form fields.
 - Still uncovered by tests: `exitEvaluator`, `tiltEngine`, and any Playwright
   spec for `/investments` or the access-control flow.
+
+## Transport #11
+
+**Date:** 2026-09-18
+**From:** `C:\Users\Mayuk\Downloads\New folder\dutta-dashboard` (working copy)
+**To:** `D:\Family-Final\dutta-dashboard` (git repo / Vercel source)
+**Base commit in `D` before transport:** `96be068` "Add hide-amounts toggle and stop US holdings duplicating on sync", tree clean.
+
+**10 files — 2 NEW, 6 modified source/config, both doc files. No renames, no deletions.**
+
+```
+NEW  src/lib/sessionSignature.ts
+NEW  tests/unit/sessionSignature.test.mts
+     src/lib/authGuard.ts
+     src/proxy.ts
+     src/app/api/auth/admin-login/route.ts
+     src/app/api/auth/verify-otp/route.ts
+     src/app/api/auth/test-login/route.ts
+     .env.local.example            (placeholder only — no real value)
+     CLAUDE.md  PROJECT_MEMORY.md
+```
+
+### What changed (CLAUDE.md rule 77, rule 4 amended; PROJECT_MEMORY §87)
+
+- **Critical auth bypass closed** (security audit, 2026-09-17). `dutta_session`
+  was plain JSON parsed and trusted, so a hand-typed cookie granted full System
+  Admin with no password or OTP; `dutta_admin_session=true` alone granted the
+  sentinel; and an admin member deleting their `email` field escalated to
+  System Admin. The cookie is now HMAC-SHA256 signed (`sessionSignature.ts`,
+  Web Crypto only so `proxy.ts` can verify it on the Edge runtime), verified in
+  both `proxy.ts` and `authGuard.ts`.
+- **System Admin unchanged** — same username, same password source, same
+  exemptions, same exclusive grant rights. Sentinel status is now a positive
+  signed `sentinel: true` claim issued ONLY by `admin-login`; `verify-otp` and
+  `test-login` never set it. All three delete the retired `dutta_admin_session`.
+- Legacy unsigned cookies are rejected deliberately — everyone signs in once.
+
+**Verification:**
+- Working copy, live dev server: forged cookie → 401/403; `dutta_admin_session=true`
+  → 401; no-email escalation → 403; genuine `admin-login` → 200 with full access to
+  `/investments`, finance and holdings APIs.
+- **Offline mode re-tested in the browser** (server stopped): cached pages load,
+  session stays signed in, failed whoami does not log out, uncached page falls
+  back to `/controller`; after restart the signed session is accepted with no
+  re-login.
+- In `D` after transport: `npm run build` ✅ compiled · `npm run lint` ✅ 0 errors
+  (5 pre-existing warnings) · `npm run test:unit` ✅ **61/61 passing** (was 54).
+  All 10 files byte-identical to the working copy.
+
+**No dependency changes** — `package.json` untouched. `public/sw.js` untouched.
+
+**Notes / follow-ups:**
+
+- 🔴 **DEPLOY ORDER: add `SESSION_SECRET` (≥32 chars, fresh random, different from
+  local) to Vercel Production BEFORE pushing.** Missing or short ⇒ every sign-in
+  is refused, including Admin's (fails closed by design). If it was added late:
+  fix it, then Redeploy the latest deployment. Add a separate value for Preview
+  if preview deployments are used.
+- Everyone, including Admin, signs in once after deploy. Rotating the secret +
+  redeploying is now the way to revoke all sessions at once.
+- `.env.local` is NOT transported (never committed); the working copy's local
+  secret stays local.
+- Remaining audit findings, not addressed here: `Math.random()` OTPs, no rate
+  limiting, `Admin`/`Admin` fallback credentials, plaintext INDmoney token and
+  OTP storage, no audit log, no CSP, no admin MFA.

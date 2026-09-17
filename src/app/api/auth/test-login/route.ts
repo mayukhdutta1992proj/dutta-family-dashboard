@@ -31,6 +31,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
+import { signSession } from '@/lib/sessionSignature';
 import { getAdminDb } from '@/lib/firebaseAdmin';
 import { effectivePermissions, hasPersonalAccess, hasInvestmentsAccess } from '@/lib/permissions';
 
@@ -86,10 +87,15 @@ export async function POST(request: NextRequest) {
       maxAge: MAX_AGE,
     };
 
-    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name, email: user.email, loginAt: Date.now(), personalAccess, investmentsAccess }), cookieOpts);
-    if (user.role === 'admin') {
-      res.cookies.set(ADMIN_COOKIE, 'true', cookieOpts);
-    }
+    // Signed like every other issuer — a test bypass that minted an unsigned
+    // cookie would keep the forgery path alive wherever it is enabled. The
+    // triple fail-closed gating on this route (rule 21) is untouched.
+    res.cookies.set(
+      SESSION_COOKIE,
+      await signSession({ role: user.role, name: user.name, email: user.email, loginAt: Date.now(), personalAccess, investmentsAccess }),
+      cookieOpts,
+    );
+    res.cookies.delete(ADMIN_COOKIE);
 
     return res;
   } catch (err: any) {

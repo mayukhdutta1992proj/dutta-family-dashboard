@@ -23,6 +23,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest } from 'next/server';
+import { verifySession } from '@/lib/sessionSignature';
 import { getAdminDb } from './firebaseAdmin';
 
 const REVOCATION_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -36,17 +37,19 @@ interface SessionCookiePayload {
   name: string;
   email?: string;   // present for OTP-based member sessions; absent for hardcoded Admin
   loginAt?: number; // ms timestamp — used to compute per-member session expiry
+  /** Signed System Admin marker — set only by admin-login (rule 4). */
+  sentinel?: true;
 }
 
-function parseSessionCookie(request: NextRequest): SessionCookiePayload | null {
-  const sessionCookie = request.cookies.get('dutta_session');
-  try {
-    const parsed = JSON.parse(sessionCookie?.value || '{}');
-    if (parsed.name && parsed.role) return parsed;
-  } catch {
-    // fall through
-  }
-  return null;
+/**
+ * 🔴 VERIFIED, NOT PARSED. This used to `JSON.parse` the cookie and trust it,
+ * so `dutta_session={"name":"Admin","role":"admin"}` typed into any browser
+ * granted full System Admin. The signature is now checked first and an
+ * unsigned or tampered cookie resolves to null. See sessionSignature.ts.
+ */
+async function parseSessionCookie(request: NextRequest): Promise<SessionCookiePayload | null> {
+  const claims = await verifySession(request.cookies.get('dutta_session')?.value);
+  return claims ? (claims as SessionCookiePayload) : null;
 }
 
 /**
@@ -122,25 +125,22 @@ export async function getRequestPermissions(request: NextRequest): Promise<impor
 
 /** Resolves the current request's verified identity, or null if not authenticated / no longer authorised / session expired. */
 async function resolveIdentity(request: NextRequest): Promise<SessionCookiePayload | null> {
-  const adminCookie = request.cookies.get('dutta_admin_session');
-  const parsed = parseSessionCookie(request);
+  const parsed = await parseSessionCookie(request);
+  if (!parsed) return null;
 
-  if (!parsed && adminCookie?.value !== 'true') return null;
+  // Hardcoded System Admin session. Its privileges are UNCHANGED — exempt from
+  // every Firestore-based restriction and from per-member duration config, with
+  // its session length fixed by the cookie's Max-Age (CLAUDE.md rule 4).
+  //
+  // 🔴 ONLY THE PROOF CHANGED. This was `!parsed?.email` — an ABSENCE, which
+  // anyone can manufacture by deleting a field, and which an admin MEMBER hit
+  // simply by clearing their own session cookie while the old boolean
+  // `dutta_admin_session` survived. It is now a positive `sentinel` claim that
+  // only `admin-login` issues and only a valid signature can carry.
+  if (parsed.sentinel === true) return parsed;
 
-  // Hardcoded System Admin session — no email, or the 'admin@local'
-  // sentinel. Exempt from Firestore checks and from per-member duration
-  // config; its own session length is fixed via the cookie's Max-Age.
-  const isSystemAdminSentinel = !parsed?.email || parsed.email === 'admin@local';
-  if (isSystemAdminSentinel) {
-    if (adminCookie?.value === 'true' || parsed?.role === 'admin') {
-      return parsed || { role: 'admin', name: 'Admin' };
-    }
-    return parsed;
-  }
-
-  // At this point email is guaranteed present (the sentinel check above
-  // already handled the no-email / admin@local cases) — this guard just
-  // lets TypeScript narrow the optional type; it's unreachable in practice.
+  // Anything else must be an email-backed member session, re-verified below.
+  // A signed cookie with neither a sentinel claim nor an email is malformed.
   if (!parsed.email) return null;
 
   // Email-based member session — re-verify against Firestore (cached).

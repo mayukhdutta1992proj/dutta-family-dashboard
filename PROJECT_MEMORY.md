@@ -4934,3 +4934,66 @@ snapshot is "shown", so the first paint matches the server render.
 **54 unit tests passing** (formatter output, and that the mask carries no digits).
 **Not verified in a browser** — the dev session requires login, which could not
 be established here.
+
+## 87. Authentication bypass found and closed (2026-09-17)
+
+An adversarial security audit of the whole app found one Critical chain. The
+`dutta_session` cookie was plain JSON; `parseSessionCookie()` ran `JSON.parse`
+and returned it if `name` and `role` were present. No HMAC, JWT or sealed
+session existed anywhere (confirmed by grep across `src/`).
+
+**The exploit, reproducible in devtools in seconds and requiring no account:**
+
+    dutta_session={"name":"Admin","role":"admin","email":"admin@local"}
+
+That yielded full System Admin — every document, Finance, Travel, the whole
+portfolio, and the power to grant or revoke everyone else's access. Two sibling
+defects compounded it:
+
+1. `dutta_admin_session=true` — a constant string, not a secret — granted the
+   sentinel on its own.
+2. The sentinel test was `!parsed?.email`. An **absence**. So an admin MEMBER,
+   deliberately scoped by Firestore, escalated to unrestricted System Admin by
+   *deleting* their own session cookie while the boolean one survived. No
+   forgery: the guard read missing evidence as maximum privilege.
+
+🔴 **The lesson worth keeping: never grant privilege on the absence of a field.**
+Absence is the one thing an attacker can always produce.
+
+### The fix
+
+`sessionSignature.ts` (HMAC-SHA256, constant-time compare) signs and verifies.
+It imports NOTHING and uses Web Crypto only, because `proxy.ts` verifies the
+same cookie on the Edge runtime where `firebase-admin` and `node:crypto` do not
+exist — the proxy had been parsing unverified JSON too, so a forged cookie
+rendered every gated page. Sentinel status became a positive `sentinel: true`
+claim issued solely by `admin-login`; `verify-otp` and `test-login` never issue
+it and all three retire the boolean cookie.
+
+`SESSION_SECRET` fails CLOSED — missing or under 32 chars and every login is
+refused, rather than degrading to the bypass. It must be set before deploy.
+
+**System Admin is untouched** (rule 4): same username, same password source,
+same exemptions, same exclusive grant right. Only the proof changed.
+
+### Verified live, not just compiled
+
+| Attempt | Result |
+|---|---|
+| Forged `dutta_session` → whoami / holdings | **401 / 403** |
+| `dutta_admin_session=true` → whoami | **401** |
+| No-email escalation cookie → holdings | **403** |
+| Genuine `admin-login` | **200**, signed cookie, no legacy cookie |
+| That session → whoami, holdings, goals, finance, `/investments` | **200** across the board |
+
+**61 unit tests passing** (7 new), each pinning an attack: raw JSON rejected,
+tampered payload rejected, wrong secret rejected, missing secret fails closed,
+malformed input rejected without throwing, and a genuine sentinel round-tripping
+with its privileges intact.
+
+### Still open from the same audit (not yet fixed)
+
+`Math.random()` for OTP generation, no rate limiting anywhere, plaintext broker
+OAuth tokens at rest, `ADMIN_USERNAME/PASSWORD` defaulting to `Admin`/`Admin`,
+no audit log for privileged actions, no CSP header, and one Firebase project
+serving both the working copy and production.

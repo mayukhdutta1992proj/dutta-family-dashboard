@@ -12,6 +12,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { NextRequest, NextResponse } from 'next/server';
+import { signSession } from '@/lib/sessionSignature';
 import { getAdminDb } from '@/lib/firebaseAdmin';
 import { effectivePermissions, hasPersonalAccess, hasInvestmentsAccess } from '@/lib/permissions';
 
@@ -103,10 +104,16 @@ export async function POST(request: NextRequest) {
       maxAge: MAX_AGE,
     };
 
-    res.cookies.set(SESSION_COOKIE, JSON.stringify({ role: user.role, name: user.name, email: user.email, loginAt: Date.now(), personalAccess, investmentsAccess }), cookieOpts);
-    if (user.role === 'admin') {
-      res.cookies.set(ADMIN_COOKIE, 'true', cookieOpts);
-    }
+    // 🔴 NO `sentinel` CLAIM HERE, EVER — an admin MEMBER is not the System
+    // Admin. Granting them the old boolean cookie is what let one escalate to
+    // full sentinel simply by deleting their session cookie, since the guard
+    // then read the absence of an email as proof of the sentinel.
+    res.cookies.set(
+      SESSION_COOKIE,
+      await signSession({ role: user.role, name: user.name, email: user.email, loginAt: Date.now(), personalAccess, investmentsAccess }),
+      cookieOpts,
+    );
+    res.cookies.delete(ADMIN_COOKIE);
 
     return res;
   } catch (err: any) {

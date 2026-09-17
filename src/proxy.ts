@@ -6,6 +6,7 @@
 // file convention is deprecated in favor of "proxy"); behavior unchanged.
 
 import { NextRequest, NextResponse } from 'next/server';
+import { verifySession, type SessionClaims } from '@/lib/sessionSignature';
 
 const ADMIN_ONLY_ROUTES     = ['/finance', '/members'];
 // Personal-access-only pages: restricted to any identity (admin or
@@ -36,28 +37,26 @@ function matchesRoute(pathname: string, routes: string[]): boolean {
   return routes.some((r) => pathname === r || pathname.startsWith(r + '/'));
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  const sessionCookie = request.cookies.get('dutta_session');
-  const adminCookie   = request.cookies.get('dutta_admin_session');
+  // 🔴 VERIFIED HERE TOO, not merely parsed. This ran `JSON.parse` on the raw
+  // cookie, so a forged one walked past the redirect and rendered every gated
+  // page (the API layer still refused, but the page shell and its shape leaked).
+  // `verifySession` is Web Crypto only, so it runs on the Edge runtime — which
+  // is why it lives in its own module and not in authGuard.ts (firebase-admin).
+  const sessionPayload: Partial<SessionClaims> =
+    (await verifySession(request.cookies.get('dutta_session')?.value)) ?? {};
 
-  const isAuthenticated = !!sessionCookie || !!adminCookie;
+  const isAuthenticated = !!sessionPayload.role;
 
-  let sessionPayload: { role?: string; email?: string; personalAccess?: boolean; investmentsAccess?: boolean } = {};
-  try {
-    sessionPayload = JSON.parse(sessionCookie?.value || '{}');
-  } catch {
-    sessionPayload = {};
-  }
+  const isAdmin = sessionPayload.role === 'admin';
 
-  const isAdmin = adminCookie?.value === 'true' || sessionPayload.role === 'admin';
-
-  // The hardcoded System Admin sentinel (no email, or the 'admin@local'
-  // placeholder) is exempt from every Firestore-based restriction, always
-  // — see CLAUDE.md rule 4 / authGuard.ts's isSystemAdminRequest pattern.
-  // It's never restricted here regardless of what the cookie carries.
-  const isSystemAdminSentinel = adminCookie?.value === 'true' && (!sessionPayload.email || sessionPayload.email === 'admin@local');
+  // The hardcoded System Admin sentinel is exempt from every Firestore-based
+  // restriction, always (CLAUDE.md rule 4). Its privileges are unchanged; only
+  // the proof is — a positive signed `sentinel` claim rather than a missing
+  // email, which anyone could produce by deleting a field.
+  const isSystemAdminSentinel = sessionPayload.sentinel === true;
 
   // This is a fast-path UX optimization only, not the real security
   // boundary — it goes stale between logins (same tradeoff `role` already
