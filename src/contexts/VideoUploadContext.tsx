@@ -9,7 +9,7 @@
 // why that's a deliberate trade-off for staying at zero cost.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { createContext, useContext, useState, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useState, useCallback, useRef, ReactNode } from 'react';
 import { uploadVideoResumable, VideoUploadHandle } from '@/lib/videoUpload';
 import toast from 'react-hot-toast';
 
@@ -55,23 +55,55 @@ const VideoUploadContext = createContext<VideoUploadContextValue | null>(null);
 
 const BACKGROUND_NOTICE_DELAY_MS = 2 * 60 * 1000; // 2 minutes, per the original design goal
 
+// How many files actually transfer at once. A big batch (e.g. 100 photos
+// picked on an iPhone) used to start every file simultaneously — 100
+// init calls (Drive session + Firestore write each) and 100 parallel chunk
+// streams from one mobile Safari tab, which iOS handles badly (stalled
+// connections, retries exhausting, tab memory pressure). The rest wait in
+// 'starting' (shown as 0%) and begin as earlier ones finish. Order and
+// the "(n)" doc-name numbering are unchanged.
+const MAX_CONCURRENT_UPLOADS = 3;
+
 export function VideoUploadProvider({ children }: { children: ReactNode }) {
   const [uploads, setUploads] = useState<ActiveVideoUpload[]>([]);
+  const queueRef = useRef<Array<() => Promise<void>>>([]);
+  const activeCountRef = useRef(0);
+  // Ids cancelled before (or while) their job started — a queued upload
+  // has no XHR handle to abort yet, so the job checks this instead.
+  const cancelledIdsRef = useRef<Set<string>>(new Set());
 
   const updateUpload = useCallback((id: string, patch: Partial<ActiveVideoUpload>) => {
     setUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
+  }, []);
+
+  const pumpQueue = useCallback(() => {
+    const run = () => {
+      while (activeCountRef.current < MAX_CONCURRENT_UPLOADS && queueRef.current.length > 0) {
+        const job = queueRef.current.shift()!;
+        activeCountRef.current++;
+        job().finally(() => {
+          activeCountRef.current--;
+          run();
+        });
+      }
+    };
+    run();
   }, []);
 
   const startUpload = useCallback((input: StartVideoUploadInput) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
     setUploads((prev) => [...prev, { id, fileName: input.file.name, percent: 0, status: 'starting', showBackgroundNotice: false }]);
 
-    const backgroundNoticeTimer = setTimeout(() => {
-      updateUpload(id, { showBackgroundNotice: true });
-      toast('Still uploading — we\'ll email you when it\'s done. Feel free to keep using the app.', { icon: '📹', duration: 6000 });
-    }, BACKGROUND_NOTICE_DELAY_MS);
+    queueRef.current.push(async () => {
+      if (cancelledIdsRef.current.delete(id)) return;
 
-    (async () => {
+      // Started here (not at enqueue) so a long queue doesn't fire the
+      // "still uploading" toast for files that haven't begun yet.
+      const backgroundNoticeTimer = setTimeout(() => {
+        updateUpload(id, { showBackgroundNotice: true });
+        toast('Still uploading — we\'ll email you when it\'s done. Feel free to keep using the app.', { icon: '📹', duration: 6000 });
+      }, BACKGROUND_NOTICE_DELAY_MS);
+
       try {
         const initRes = await fetch('/api/drive/video-upload-init', {
           method: 'POST',
@@ -93,6 +125,12 @@ export function VideoUploadProvider({ children }: { children: ReactNode }) {
         });
         const initData = await initRes.json();
         if (!initRes.ok) throw new Error(initData.error || 'Failed to start upload.');
+
+        // Cancelled while init was in flight (no handle existed to abort).
+        if (cancelledIdsRef.current.delete(id)) {
+          clearTimeout(backgroundNoticeTimer);
+          return;
+        }
 
         updateUpload(id, { status: 'uploading' });
 
@@ -121,8 +159,9 @@ export function VideoUploadProvider({ children }: { children: ReactNode }) {
         updateUpload(id, { status: 'error', errorMessage: err.message || 'Upload failed.' });
         toast.error(`Video upload failed: ${err.message || 'Please try again.'}`);
       }
-    })();
-  }, [updateUpload]);
+    });
+    pumpQueue();
+  }, [updateUpload, pumpQueue]);
 
   const dismissUpload = useCallback((id: string) => {
     setUploads((prev) => prev.filter((u) => u.id !== id));
@@ -131,7 +170,8 @@ export function VideoUploadProvider({ children }: { children: ReactNode }) {
   const cancelUpload = useCallback((id: string) => {
     setUploads((prev) => {
       const target = prev.find((u) => u.id === id);
-      target?.handle?.abort();
+      if (target?.handle) target.handle.abort();
+      else if (target) cancelledIdsRef.current.add(id); // queued or still initialising
       return prev.filter((u) => u.id !== id);
     });
   }, []);

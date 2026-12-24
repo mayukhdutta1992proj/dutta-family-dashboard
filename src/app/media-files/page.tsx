@@ -392,7 +392,12 @@ export default function MediaFilesPage() {
   // single-file inline progress bar, even though multiple uploads could
   // technically run at once now (a second one just wouldn't show inline
   // here, but still tracks in the floating indicator on every page).
-  const activeInlineUpload = [...videoUploads].reverse().find((u) => u.status === 'uploading' || u.status === 'finalizing' || u.status === 'starting');
+  // Prefer a file that is actually transferring — with a large batch the
+  // most recent one is usually still queued at 0% (VideoUploadContext
+  // runs only a few at a time).
+  const activeInlineUpload =
+    [...videoUploads].reverse().find((u) => u.status === 'uploading' || u.status === 'finalizing') ??
+    [...videoUploads].reverse().find((u) => u.status === 'starting');
   const [docs, setDocs]                   = useState<DocMetadata[]>([]);
   const [loading, setLoading]             = useState(true);
   const [isOnline, setIsOnline]           = useState(true);
@@ -646,11 +651,24 @@ export default function MediaFilesPage() {
   const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB per file — applies to every file type now
 
   const onDrop = useCallback((accepted: File[], rejected: any[]) => {
+    // A rejected file must NOT throw away the rest of the selection. On
+    // iPhone, picking a large batch (e.g. 100 photos) from the Photos
+    // library almost always includes at least one file outside the accept
+    // list (a GIF, a HEIC/RAW from Files, etc.) — returning early here used
+    // to silently drop every other photo in the batch, which is why 2–3
+    // photos worked but big selections "didn't add up". Keep the accepted
+    // ones and just tell the person which were skipped.
     if (rejected.length > 0) {
-      const code = rejected[0].errors[0]?.code;
-      if (code === 'file-invalid-type') toast.error('Only PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, and WEBM supported.');
-      else toast.error('Invalid file.');
-      return;
+      const names = rejected.map((r) => r.file?.name).filter(Boolean) as string[];
+      const preview = names.slice(0, 3).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+      const allBadType = rejected.every((r) => r.errors?.some((e: any) => e.code === 'file-invalid-type'));
+      toast.error(
+        `${rejected.length} file${rejected.length > 1 ? 's' : ''} skipped (${preview}). ` +
+          (allBadType
+            ? 'Only PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, and WEBM are supported.'
+            : 'Invalid file.'),
+        { duration: 6000 }
+      );
     }
     if (accepted.length === 0) return;
 
