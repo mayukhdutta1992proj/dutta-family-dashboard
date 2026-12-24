@@ -665,7 +665,7 @@ export default function MediaFilesPage() {
       toast.error(
         `${rejected.length} file${rejected.length > 1 ? 's' : ''} skipped (${preview}). ` +
           (allBadType
-            ? 'Only PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, and WEBM are supported.'
+            ? 'Only PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, HEIC, MP4, MOV, and WEBM are supported.'
             : 'Invalid file.'),
         { duration: 6000 }
       );
@@ -682,6 +682,10 @@ export default function MediaFilesPage() {
     // Adds to whatever's already selected, so multiple drag-drop/browse
     // actions can build up one batch — not a replace.
     setSelectedFiles((prev) => [...prev, ...validFiles]);
+    // Explicit confirmation of how many arrived — on a phone the list
+    // below can be off-screen, and a silent result is indistinguishable
+    // from the picker having failed.
+    if (validFiles.length > 1) toast.success(`${validFiles.length} files added.`);
     setShowImageEditor(null);
     if (!docName) setDocName(validFiles[0].name.replace(/\.[^/.]+$/, ''));
     // Clear any stale validation errors from a previous failed submit
@@ -717,6 +721,10 @@ export default function MediaFilesPage() {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
+    // Without this, react-dropzone only console.error()s a failure to read
+    // the picked files — invisible on a phone, where it just looks like
+    // the selection vanished.
+    onError: (err) => toast.error(`Couldn't read the selected files: ${err?.message || 'unknown error'}`),
     multiple: true,
     // No maxSize here — every accepted type shares one 10GB-per-file
     // ceiling now, checked inside onDrop above.
@@ -725,6 +733,16 @@ export default function MediaFilesPage() {
       'image/jpeg': ['.jpg', '.jpeg'],
       'image/png': ['.png'],
       'image/webp': ['.webp'],
+      // Listing HEIC/HEIF here is what stops iOS Safari from transcoding
+      // every picked photo to JPEG before handing ANY of them to the page.
+      // WebKit only skips that conversion when the accept attribute names
+      // HEIC explicitly. For a large pick (300+ photos) the conversion takes
+      // minutes and can fail outright, so the change event never delivers
+      // files at all — tapping ✓ in the picker appeared to do nothing.
+      // HEIC files upload as-is (Drive previews them; they're not offered
+      // crop / merge-to-PDF since isImageFile covers only JPEG/PNG/WEBP).
+      'image/heic': ['.heic'],
+      'image/heif': ['.heif'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
       'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
       'application/vnd.ms-powerpoint': ['.ppt'],
@@ -1123,7 +1141,7 @@ export default function MediaFilesPage() {
               {isAppointmentCategory ? (
                 <p className="text-xs text-emerald-600 font-body">📅 Optional for appointments — you can save just the date & time, with no file.</p>
               ) : (
-                <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, WEBM · Max 10 GB per file</p>
+                <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, HEIC, MP4, MOV, WEBM · Max 10 GB per file</p>
               )}
             </div>
           </div>
