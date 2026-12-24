@@ -665,7 +665,7 @@ export default function MediaFilesPage() {
       toast.error(
         `${rejected.length} file${rejected.length > 1 ? 's' : ''} skipped (${preview}). ` +
           (allBadType
-            ? 'Only PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, HEIC, MP4, MOV, and WEBM are supported.'
+            ? 'Only PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, and WEBM are supported.'
             : 'Invalid file.'),
         { duration: 6000 }
       );
@@ -733,16 +733,6 @@ export default function MediaFilesPage() {
       'image/jpeg': ['.jpg', '.jpeg'],
       'image/png': ['.png'],
       'image/webp': ['.webp'],
-      // Listing HEIC/HEIF here is what stops iOS Safari from transcoding
-      // every picked photo to JPEG before handing ANY of them to the page.
-      // WebKit only skips that conversion when the accept attribute names
-      // HEIC explicitly. For a large pick (300+ photos) the conversion takes
-      // minutes and can fail outright, so the change event never delivers
-      // files at all — tapping ✓ in the picker appeared to do nothing.
-      // HEIC files upload as-is (Drive previews them; they're not offered
-      // crop / merge-to-PDF since isImageFile covers only JPEG/PNG/WEBP).
-      'image/heic': ['.heic'],
-      'image/heif': ['.heif'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
       'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
       'application/vnd.ms-powerpoint': ['.ppt'],
@@ -1141,7 +1131,16 @@ export default function MediaFilesPage() {
               {isAppointmentCategory ? (
                 <p className="text-xs text-emerald-600 font-body">📅 Optional for appointments — you can save just the date & time, with no file.</p>
               ) : (
-                <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, HEIC, MP4, MOV, WEBM · Max 10 GB per file</p>
+                <>
+                <p className="text-xs text-gray-400">PDF, DOCX, PPT/PPTX, XLS/XLSX, JPG, PNG, WEBP, MP4, MOV, WEBM · Max 10 GB per file</p>
+                {/* iOS Safari prepares picked library items one at a time and
+                    cancels the WHOLE pick if any single one fails (WebKit
+                    WKFileUploadPanel _processPickerResults → failureBlock) —
+                    e.g. an iCloud-only photo that can't download. The page
+                    never receives anything, so it can't recover; smaller
+                    picks limit the damage. Picks accumulate in the list. */}
+                <p className="text-xs text-gray-400 sm:hidden">On iPhone, add large sets in batches (e.g. 50 at a time) — each pick adds to the list.</p>
+                </>
               )}
             </div>
           </div>
