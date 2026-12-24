@@ -62,7 +62,7 @@ const BACKGROUND_NOTICE_DELAY_MS = 2 * 60 * 1000; // 2 minutes, per the original
 // connections, retries exhausting, tab memory pressure). The rest wait in
 // 'starting' (shown as 0%) and begin as earlier ones finish. Order and
 // the "(n)" doc-name numbering are unchanged.
-const MAX_CONCURRENT_UPLOADS = 3;
+const MAX_CONCURRENT_UPLOADS = 5;
 
 export function VideoUploadProvider({ children }: { children: ReactNode }) {
   const [uploads, setUploads] = useState<ActiveVideoUpload[]>([]);
