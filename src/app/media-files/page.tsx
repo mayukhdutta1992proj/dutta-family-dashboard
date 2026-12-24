@@ -423,6 +423,16 @@ export default function MediaFilesPage() {
   const [relatedTo, setRelatedTo]         = useState('');
   const [subfolder, setSubfolder]         = useState('');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  // Status of the OS file/photo picker. On iPhone, after tapping ✓ the
+  // system prepares every picked item (one at a time, ~0.5 s per photo)
+  // before the page receives ANY of them — and silently cancels the whole
+  // pick if one item fails. The picker sheet itself can't be drawn on, so
+  // this is shown in the page instead: a live "waiting…" timer, then a
+  // clear "nothing was received" if the files never arrive.
+  const [pickerOpenedAt, setPickerOpenedAt] = useState<number | null>(null);
+  const [pickerClosedAt, setPickerClosedAt] = useState<number | null>(null);
+  const [pickerNothingReceived, setPickerNothingReceived] = useState(false);
+  const [pickerNow, setPickerNow] = useState(() => Date.now());
   const [showImageEditor, setShowImageEditor] = useState<number | null>(null); // index of the file being edited, or null
   const [convertingToPdf, setConvertingToPdf] = useState(false);
   const [expiryDate, setExpiryDate]       = useState('');
@@ -650,7 +660,36 @@ export default function MediaFilesPage() {
 
   const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB per file — applies to every file type now
 
+  useEffect(() => {
+    if (pickerOpenedAt === null) return;
+    // How long to keep waiting after the picker has closed with no files
+    // yet before calling it "nothing received". Generous, because large
+    // iPhone picks can still be preparing after the sheet is gone.
+    const PICKER_NOTHING_RECEIVED_MS = 20_000;
+    const t = setInterval(() => {
+      const now = Date.now();
+      setPickerNow(now);
+      if (pickerClosedAt !== null && now - pickerClosedAt > PICKER_NOTHING_RECEIVED_MS) {
+        setPickerOpenedAt(null);
+        setPickerClosedAt(null);
+        setPickerNothingReceived(true);
+      }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [pickerOpenedAt, pickerClosedAt]);
+
+  const resetPickerStatus = () => {
+    setPickerOpenedAt(null);
+    setPickerClosedAt(null);
+    setPickerNothingReceived(false);
+  };
+
   const onDrop = useCallback((accepted: File[], rejected: any[]) => {
+    // Files (or rejections) arrived — the picker round-trip is over.
+    setPickerOpenedAt(null);
+    setPickerClosedAt(null);
+    setPickerNothingReceived(false);
+
     // A rejected file must NOT throw away the rest of the selection. On
     // iPhone, picking a large batch (e.g. 100 photos) from the Photos
     // library almost always includes at least one file outside the accept
@@ -724,7 +763,21 @@ export default function MediaFilesPage() {
     // Without this, react-dropzone only console.error()s a failure to read
     // the picked files — invisible on a phone, where it just looks like
     // the selection vanished.
-    onError: (err) => toast.error(`Couldn't read the selected files: ${err?.message || 'unknown error'}`),
+    onError: (err) => {
+      resetPickerStatus();
+      toast.error(`Couldn't read the selected files: ${err?.message || 'unknown error'}`);
+    },
+    onFileDialogOpen: () => {
+      const now = Date.now();
+      setPickerOpenedAt(now);
+      setPickerClosedAt(null);
+      setPickerNothingReceived(false);
+      setPickerNow(now);
+    },
+    // react-dropzone calls this when the page regains focus and the input
+    // still has no files — i.e. the picker is gone but nothing arrived
+    // (yet). Don't conclude failure immediately: start the grace period.
+    onFileDialogCancel: () => setPickerClosedAt(Date.now()),
     multiple: true,
     // No maxSize here — every accepted type shares one 10GB-per-file
     // ceiling now, checked inside onDrop above.
@@ -1145,6 +1198,36 @@ export default function MediaFilesPage() {
             </div>
           </div>
           {formErrors.file && <p className="text-red-500 text-xs mb-2">⚠️ {formErrors.file}</p>}
+
+          {/* Picker status — see pickerOpenedAt above */}
+          {pickerOpenedAt !== null && (
+            <div className="mb-3 flex items-start gap-2 rounded-xl border border-navy-100 bg-navy-50 px-3 py-2">
+              <span className="text-lg shrink-0 animate-pulse">⏳</span>
+              <div className="min-w-0 flex-1 font-body text-xs text-navy-700">
+                <p className="font-semibold">
+                  Waiting for your selected items… {Math.max(0, Math.round((pickerNow - pickerOpenedAt) / 1000))}s
+                </p>
+                <p className="text-gray-500 mt-0.5">
+                  Your phone prepares each item before handing them over — about half a second per photo, longer for videos.
+                  Keep this screen open.
+                </p>
+              </div>
+              <button onClick={resetPickerStatus} className="text-gray-300 hover:text-gray-500 text-sm shrink-0" title="Dismiss">✕</button>
+            </div>
+          )}
+          {pickerNothingReceived && (
+            <div className="mb-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2">
+              <span className="text-lg shrink-0">⚠️</span>
+              <div className="min-w-0 flex-1 font-body text-xs text-red-700">
+                <p className="font-semibold">Nothing was received from the picker.</p>
+                <p className="mt-0.5">
+                  If you tapped ✓, your phone cancelled the selection — iPhone drops the whole pick if any one item fails.
+                  Please select again with fewer items (e.g. 50–100); each pick adds to the list. If you closed the picker yourself, ignore this.
+                </p>
+              </div>
+              <button onClick={resetPickerStatus} className="text-red-300 hover:text-red-500 text-sm shrink-0" title="Dismiss">✕</button>
+            </div>
+          )}
 
           {/* Selected files list */}
           {selectedFiles.length > 0 && (
